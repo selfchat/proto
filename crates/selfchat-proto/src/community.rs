@@ -1,0 +1,608 @@
+//! Talking to a community server over iroh.
+//!
+//! A community server is reached by its iroh id under [`ALPN`], like a
+//! mailbox server, so it needs no domain or open port. Its owner link
+//! ([`OwnerLink`]) and invite links ([`InviteLink`]) carry that id.
+//!
+//! **Framing** is the same as [`crate::dm`]: length-prefixed JSON. Each
+//! request is one QUIC bi-stream carrying one [`CommunityRequest`],
+//! answered by one [`CommunityResponse`], except
+//! [`CommunityRequest::Subscribe`], whose stream stays open and carries
+//! [`LiveEvent`]s until either side closes it.
+//!
+//! **Signing in.** iroh authenticates the device that connects. The app's
+//! first request on a connection is [`CommunityRequest::Hello`] with its
+//! [`DeviceCert`]; the server checks the certificate names that device and
+//! is signed by its identity, and from then on the connection is that
+//! person. Every device of theirs is the same member. There are no
+//! accounts or passwords. Only [`CommunityRequest::Info`] and
+//! [`CommunityRequest::PreviewInvite`] work before signing in.
+//!
+//! **Catching up.** Everything that changes a community is an event with a
+//! number, counting up across the server. Subscribing with `after` set to
+//! the last number the app saw sends what it missed first (for the
+//! communities it's in, and only channels it may see), then live events.
+//! Typing and presence aren't kept: they're live only, numbered 0.
+//!
+//! **Older and newer apps.** Unknown requests are answered with
+//! [`CommunityErrorCode::Unsupported`]; unknown events and fields are
+//! ignored ([`EventKind::Unknown`]). [`ServerInfo::features`] says what a
+//! server can do.
+//!
+//! Channel messages aren't end-to-end encrypted: the server stores and
+//! reads them, which is how it offers history to new members, search and
+//! moderation. Direct chats and groups never come here.
+
+use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
+use serde::{Deserialize, Serialize};
+
+use crate::identity::{DeviceCert, IdentityId};
+
+/// ALPN for apps talking to a community server, version 1.
+pub const ALPN: &[u8] = b"selfchat/community/1";
+
+/// Limits every community server keeps to; servers may set lower ones.
+pub mod limits {
+    /// Characters in a community, channel or category name.
+    pub const NAME: usize = 100;
+    /// Characters in a community's description or a channel's topic.
+    pub const TOPIC: usize = 1024;
+    /// Characters in one message.
+    pub const MESSAGE: usize = 4000;
+    /// Messages in one page of history.
+    pub const PAGE: u32 = 100;
+    /// Characters in a reaction (one emoji, possibly several code points).
+    pub const REACTION: usize = 32;
+}
+
+// Links ----------------------------------------------------------------------
+
+/// The link `selfchat-community owner-link` shows: whoever opens it first
+/// creates a community on that server and becomes its owner.
+/// `selfchat://community-owner/<base64url JSON>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct OwnerLink {
+    pub v: u8,
+    /// The community server's iroh id, base64url.
+    pub server: String,
+    /// A relay where the server was reachable. Hint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+    /// The one-time owner token, base64url.
+    pub token: String,
+}
+
+impl OwnerLink {
+    pub const PREFIX: &'static str = "selfchat://community-owner/";
+
+    pub fn encode(&self) -> String {
+        encode_link(Self::PREFIX, self)
+    }
+
+    pub fn decode(input: &str) -> Option<Self> {
+        let link: Self = decode_link(Self::PREFIX, input)?;
+        (link.v == 1 && !link.token.is_empty() && IdentityId::decode(&link.server).is_some()).then_some(link)
+    }
+}
+
+/// A link that lets someone join a community.
+/// `selfchat://community/<base64url JSON>`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+pub struct InviteLink {
+    pub v: u8,
+    /// The community server's iroh id, base64url.
+    pub server: String,
+    /// A relay where the server was reachable. Hint only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relay: Option<String>,
+    /// The invite's code, as the server made it.
+    pub code: String,
+}
+
+impl InviteLink {
+    pub const PREFIX: &'static str = "selfchat://community/";
+
+    pub fn encode(&self) -> String {
+        encode_link(Self::PREFIX, self)
+    }
+
+    pub fn decode(input: &str) -> Option<Self> {
+        let link: Self = decode_link(Self::PREFIX, input)?;
+        (link.v == 1 && !link.code.is_empty() && IdentityId::decode(&link.server).is_some()).then_some(link)
+    }
+}
+
+fn encode_link<T: Serialize>(prefix: &str, value: &T) -> String {
+    format!("{prefix}{}", B64.encode(serde_json::to_vec(value).expect("serializes")))
+}
+
+fn decode_link<T: for<'de> Deserialize<'de>>(prefix: &str, input: &str) -> Option<T> {
+    let payload = input.trim().strip_prefix(prefix)?;
+    serde_json::from_slice(&B64.decode(payload).ok()?).ok()
+}
+
+// Requests -------------------------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CommunityRequest {
+    /// What this server is. Works before signing in.
+    Info,
+    /// Sign in: the device certificate of the device that connected.
+    /// Answered with [`CommunityResponse::Welcome`].
+    Hello { cert: DeviceCert },
+    /// What an invite leads to, before joining: the community's name,
+    /// picture and member count. Works before signing in.
+    PreviewInvite { code: String },
+
+    /// Create a community with a token from an owner link, and become its
+    /// owner. `key` is the community's own public key (base64url, 32 bytes),
+    /// made by the app: a community is its key, not its server.
+    CreateCommunity { token: String, key: String, name: String },
+    /// Join with an invite's code. Answered with [`CommunityResponse::Community`].
+    Join { code: String },
+    /// Leave a community. The owner can't leave.
+    Leave { community: String },
+    /// The communities on this server you're in.
+    MyCommunities,
+    /// Everything about one community you're in: its channels, categories,
+    /// members and the latest event number.
+    Community { community: String },
+    /// Change a community's name or description. Owner only.
+    UpdateCommunity {
+        community: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        description: Option<String>,
+    },
+
+    /// Add a channel or voice channel, at the end of `category` (or above
+    /// every category when `None`).
+    CreateChannel {
+        community: String,
+        name: String,
+        kind: ChannelKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+    },
+    /// Rename a channel or change its topic.
+    UpdateChannel {
+        channel: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// `Some("")` clears the topic.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        topic: Option<String>,
+    },
+    /// Delete a channel and its messages.
+    DeleteChannel { channel: String },
+    /// Add a category, after the others.
+    CreateCategory { community: String, name: String },
+    /// Rename a category.
+    UpdateCategory { category: String, name: String },
+    /// Delete a category. Its channels move above every category.
+    DeleteCategory { category: String },
+    /// Put the community's channels and categories in this order, in one
+    /// step. `layout` must list every category and channel exactly once,
+    /// so a move can never leave a gap or a duplicate.
+    SetLayout { community: String, layout: Layout },
+
+    /// A page of a channel's messages, newest first, older than `before`
+    /// (a message id) when given.
+    Messages {
+        channel: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<String>,
+        limit: u32,
+    },
+    /// Send a message. `nonce` is the app's own id for it, so sending again
+    /// after a lost answer doesn't post it twice.
+    #[serde(rename_all = "camelCase")]
+    Send {
+        channel: String,
+        text: String,
+        nonce: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        reply_to: Option<String>,
+    },
+    /// Change your own message.
+    Edit { message: String, text: String },
+    /// Delete your own message, or anyone's as owner or moderator.
+    Delete { message: String },
+    /// Add (`on`) or take back a reaction.
+    React { message: String, emoji: String, on: bool },
+    /// "I'm typing in this channel." Live only; send again every few seconds.
+    Typing { channel: String },
+
+    /// Make an invite. `max_uses` and `expires_at` (seconds since the
+    /// epoch) limit it when given.
+    #[serde(rename_all = "camelCase")]
+    CreateInvite {
+        community: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        max_uses: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        expires_at: Option<i64>,
+    },
+    /// The community's invites that still work.
+    Invites { community: String },
+    /// Stop an invite working.
+    RevokeInvite { community: String, code: String },
+    /// Remove someone; they can join again with a new invite.
+    Remove { community: String, identity: String },
+    /// Remove someone and stop their identity joining again.
+    Ban { community: String, identity: String },
+    /// Let a banned identity join again.
+    Unban { community: String, identity: String },
+
+    /// Live events, after event number `after` (0 for none missed). The
+    /// stream stays open; the server sends [`CommunityResponse::Subscribed`]
+    /// first, then [`LiveEvent`] frames.
+    Subscribe { after: u64 },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum CommunityResponse {
+    Info { server: ServerInfo },
+    /// Signed in as `identity`.
+    Welcome { identity: String, server: ServerInfo },
+    Invite { preview: InvitePreview },
+    Communities { communities: Vec<CommunitySummary> },
+    Community { community: CommunityState },
+    Channel { channel: Channel },
+    Category { category: Category },
+    Messages { messages: Vec<Message>, more: bool },
+    Message { message: Message },
+    Invites { invites: Vec<Invite> },
+    CreatedInvite { invite: Invite },
+    /// Live events follow on this stream. `latest` is the server's newest
+    /// event number.
+    Subscribed { latest: u64 },
+    Ok,
+    Error {
+        message: String,
+        code: CommunityErrorCode,
+    },
+}
+
+/// Why a request failed, for apps to act on. The message is plain words.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum CommunityErrorCode {
+    /// Send [`CommunityRequest::Hello`] first.
+    SignInFirst,
+    /// The certificate isn't valid for the device that connected.
+    BadCert,
+    /// Not allowed: not a member, or not the owner or a moderator.
+    NotAllowed,
+    /// Banned from this community.
+    Banned,
+    /// No such community, channel, message or invite (or not one you may see).
+    NotFound,
+    /// The owner link or invite was used up, expired or revoked.
+    Expired,
+    /// Something in the request is too long, empty or doesn't fit.
+    Invalid,
+    /// Too many requests; try again in a little while.
+    TooMany,
+    /// This server doesn't know this request.
+    Unsupported,
+    /// Something went wrong on the server; trying again may work.
+    Server,
+    /// Any code a newer server sends.
+    #[serde(other)]
+    Other,
+}
+
+// What a community holds -----------------------------------------------------
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ServerInfo {
+    pub protocol: u32,
+    /// The server program's version.
+    pub version: String,
+    /// What it can do: `"communities"`, `"invites"`, `"live"` so far.
+    #[serde(default)]
+    pub features: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CommunitySummary {
+    /// The community's key, base64url.
+    pub id: String,
+    pub name: String,
+    #[serde(default)]
+    pub description: String,
+    pub members: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct InvitePreview {
+    pub community: CommunitySummary,
+    /// Whether you're already in it (only known after signing in).
+    #[serde(default)]
+    pub joined: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityState {
+    pub summary: CommunitySummary,
+    pub channels: Vec<Channel>,
+    pub categories: Vec<Category>,
+    pub layout: Layout,
+    pub members: Vec<Member>,
+    /// Your own role here.
+    pub role: Role,
+    /// The newest event number when this was read: subscribe after it.
+    pub latest: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum ChannelKind {
+    /// A channel: text.
+    Text,
+    /// A voice channel.
+    Voice,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Channel {
+    pub id: String,
+    pub community: String,
+    pub name: String,
+    pub kind: ChannelKind,
+    #[serde(default)]
+    pub topic: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Category {
+    pub id: String,
+    pub community: String,
+    pub name: String,
+}
+
+/// The order of a community's channel list: channels above every
+/// category, then each category with its channels.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Layout {
+    pub loose: Vec<String>,
+    pub categories: Vec<LayoutCategory>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct LayoutCategory {
+    pub id: String,
+    pub channels: Vec<String>,
+}
+
+impl Layout {
+    /// Every id once, the channels and categories it holds, and nothing
+    /// else: the check [`CommunityRequest::SetLayout`] needs.
+    pub fn is_arrangement_of(&self, channels: &[&str], categories: &[&str]) -> bool {
+        let mut seen_channels: Vec<&str> = self.loose.iter().map(String::as_str).collect();
+        seen_channels.extend(self.categories.iter().flat_map(|c| c.channels.iter().map(String::as_str)));
+        let mut seen_categories: Vec<&str> = self.categories.iter().map(|c| c.id.as_str()).collect();
+        let same = |seen: &mut Vec<&str>, want: &[&str]| {
+            let mut want = want.to_vec();
+            seen.sort_unstable();
+            want.sort_unstable();
+            *seen == want
+        };
+        same(&mut seen_channels, channels) && same(&mut seen_categories, categories)
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum Role {
+    Owner,
+    Moderator,
+    Member,
+    /// Any role a newer server sends.
+    #[serde(other)]
+    Other,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Member {
+    /// Their selfchat identity, base64url.
+    pub identity: String,
+    pub role: Role,
+    /// Seconds since the epoch.
+    pub joined_at: i64,
+    /// Connected to the server right now.
+    #[serde(default)]
+    pub online: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Message {
+    pub id: String,
+    pub channel: String,
+    /// The author's identity, base64url.
+    pub author: String,
+    pub text: String,
+    /// The app's id for it, from [`CommunityRequest::Send`].
+    pub nonce: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reply_to: Option<String>,
+    /// Milliseconds since the epoch.
+    pub sent_at: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub edited_at: Option<i64>,
+    #[serde(default)]
+    pub reactions: Vec<Reaction>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Reaction {
+    pub emoji: String,
+    /// Who reacted, by identity.
+    pub by: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Invite {
+    pub code: String,
+    pub community: String,
+    /// Who made it.
+    pub by: String,
+    pub uses: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_uses: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<i64>,
+    /// The invite link to share.
+    pub link: String,
+}
+
+// Live events ----------------------------------------------------------------
+
+/// One change, sent on a [`CommunityRequest::Subscribe`] stream.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct LiveEvent {
+    /// The event's number, counting up across the server; 0 for live-only
+    /// events (typing, presence), which aren't kept.
+    pub id: u64,
+    pub community: String,
+    /// Milliseconds since the epoch.
+    pub at: i64,
+    pub event: EventKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EventKind {
+    MessageNew { message: Message },
+    MessageEdited { message: Message },
+    MessageDeleted { channel: String, message: String },
+    Reaction { channel: String, message: String, emoji: String, by: String, on: bool },
+    Typing { channel: String, by: String },
+    Presence { identity: String, online: bool },
+    CommunityUpdated { summary: CommunitySummary },
+    ChannelCreated { channel: Channel },
+    ChannelUpdated { channel: Channel },
+    ChannelDeleted { channel: String },
+    CategoryCreated { category: Category },
+    CategoryUpdated { category: Category },
+    CategoryDeleted { category: String },
+    LayoutChanged { layout: Layout },
+    MemberJoined { member: Member },
+    /// Left, or was removed or banned.
+    MemberLeft { identity: String },
+    /// Any event a newer server sends: ignore it.
+    #[serde(other)]
+    Unknown,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::dm::{decode_frame_body, encode_frame};
+
+    fn server() -> String {
+        IdentityId([7; 32]).encode()
+    }
+
+    #[test]
+    fn owner_links_round_trip() {
+        let link = OwnerLink { v: 1, server: server(), relay: Some("https://relay.example.org./".into()), token: "abc".into() };
+        let text = link.encode();
+        assert!(text.starts_with("selfchat://community-owner/"));
+        assert_eq!(OwnerLink::decode(&format!(" {text}\n")), Some(link));
+        assert_eq!(OwnerLink::decode(&OwnerLink { v: 2, server: server(), relay: None, token: "a".into() }.encode()), None);
+        assert_eq!(OwnerLink::decode(&OwnerLink { v: 1, server: "x".into(), relay: None, token: "a".into() }.encode()), None);
+        assert_eq!(OwnerLink::decode(&OwnerLink { v: 1, server: server(), relay: None, token: String::new() }.encode()), None);
+    }
+
+    #[test]
+    fn invite_links_round_trip_and_differ_from_owner_links() {
+        let link = InviteLink { v: 1, server: server(), relay: None, code: "k3x9".into() };
+        let text = link.encode();
+        assert!(text.starts_with("selfchat://community/"));
+        assert_eq!(InviteLink::decode(&text), Some(link));
+        let owner = OwnerLink { v: 1, server: server(), relay: None, token: "a".into() }.encode();
+        assert_eq!(InviteLink::decode(&owner), None);
+        assert_eq!(OwnerLink::decode(&text), None);
+        assert_eq!(InviteLink::decode("selfchat://community/not base64"), None);
+    }
+
+    #[test]
+    fn requests_and_responses_frame() {
+        let req = CommunityRequest::Send { channel: "c1".into(), text: "Hi Bob".into(), nonce: "n1".into(), reply_to: None };
+        let frame = encode_frame(&req).unwrap();
+        assert_eq!(decode_frame_body::<CommunityRequest>(&frame[4..]).unwrap(), req);
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["type"], "send");
+        assert!(json.get("replyTo").is_none());
+        let with_reply = CommunityRequest::Send { channel: "c1".into(), text: "Yes".into(), nonce: "n2".into(), reply_to: Some("m1".into()) };
+        assert_eq!(serde_json::to_value(&with_reply).unwrap()["replyTo"], "m1");
+        let invite = CommunityRequest::CreateInvite { community: "c".into(), max_uses: Some(5), expires_at: Some(9) };
+        let json = serde_json::to_value(&invite).unwrap();
+        assert_eq!((json["maxUses"].as_u64(), json["expiresAt"].as_i64()), (Some(5), Some(9)));
+        let res = CommunityResponse::Error { message: "No.".into(), code: CommunityErrorCode::NotAllowed };
+        assert_eq!(serde_json::to_value(&res).unwrap()["code"], "notAllowed");
+    }
+
+    #[test]
+    fn unknown_events_and_codes_are_ignored() {
+        let event: LiveEvent = serde_json::from_str(r#"{"id":9,"community":"c","at":1,"event":{"type":"somethingNew","x":1}}"#).unwrap();
+        assert_eq!(event.event, EventKind::Unknown);
+        let code: CommunityErrorCode = serde_json::from_str(r#""somethingNew""#).unwrap();
+        assert_eq!(code, CommunityErrorCode::Other);
+        let role: Role = serde_json::from_str(r#""admin""#).unwrap();
+        assert_eq!(role, Role::Other);
+    }
+
+    #[test]
+    fn layouts_must_hold_everything_once() {
+        let layout = Layout {
+            loose: vec!["a".into()],
+            categories: vec![LayoutCategory { id: "k".into(), channels: vec!["b".into(), "c".into()] }],
+        };
+        assert!(layout.is_arrangement_of(&["c", "a", "b"], &["k"]));
+        assert!(!layout.is_arrangement_of(&["a", "b"], &["k"]), "an extra channel");
+        assert!(!layout.is_arrangement_of(&["a", "b", "c", "d"], &["k"]), "a missing channel");
+        assert!(!layout.is_arrangement_of(&["a", "b", "c"], &[]), "an extra category");
+        let twice = Layout { loose: vec!["a".into(), "a".into()], categories: vec![] };
+        assert!(!twice.is_arrangement_of(&["a"], &[]), "a duplicate");
+    }
+}

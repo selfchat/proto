@@ -9,6 +9,227 @@ export type BackupInfo = { size: number; updatedAt: number }
  */
 export type BackupList = { backups: BackupInfo[] }
 
+export type Category = { id: string; community: string; name: string }
+
+export type Channel = { id: string; community: string; name: string; kind: ChannelKind; topic?: string }
+
+export type ChannelKind = 
+/**
+ * A channel: text.
+ */
+"text" | 
+/**
+ * A voice channel.
+ */
+"voice"
+
+/**
+ * Why a request failed, for apps to act on. The message is plain words.
+ */
+export type CommunityErrorCode = 
+/**
+ * Send [`CommunityRequest::Hello`] first.
+ */
+"signInFirst" | 
+/**
+ * The certificate isn't valid for the device that connected.
+ */
+"badCert" | 
+/**
+ * Not allowed: not a member, or not the owner or a moderator.
+ */
+"notAllowed" | 
+/**
+ * Banned from this community.
+ */
+"banned" | 
+/**
+ * No such community, channel, message or invite (or not one you may see).
+ */
+"notFound" | 
+/**
+ * The owner link or invite was used up, expired or revoked.
+ */
+"expired" | 
+/**
+ * Something in the request is too long, empty or doesn't fit.
+ */
+"invalid" | 
+/**
+ * Too many requests; try again in a little while.
+ */
+"tooMany" | 
+/**
+ * This server doesn't know this request.
+ */
+"unsupported" | 
+/**
+ * Something went wrong on the server; trying again may work.
+ */
+"server" | 
+/**
+ * Any code a newer server sends.
+ */
+"other"
+
+export type CommunityRequest = 
+/**
+ * What this server is. Works before signing in.
+ */
+{ type: "info" } | 
+/**
+ * Sign in: the device certificate of the device that connected.
+ * Answered with [`CommunityResponse::Welcome`].
+ */
+{ type: "hello"; cert: DeviceCert } | 
+/**
+ * What an invite leads to, before joining: the community's name,
+ * picture and member count. Works before signing in.
+ */
+{ type: "previewInvite"; code: string } | 
+/**
+ * Create a community with a token from an owner link, and become its
+ * owner. `key` is the community's own public key (base64url, 32 bytes),
+ * made by the app: a community is its key, not its server.
+ */
+{ type: "createCommunity"; token: string; key: string; name: string } | 
+/**
+ * Join with an invite's code. Answered with [`CommunityResponse::Community`].
+ */
+{ type: "join"; code: string } | 
+/**
+ * Leave a community. The owner can't leave.
+ */
+{ type: "leave"; community: string } | 
+/**
+ * The communities on this server you're in.
+ */
+{ type: "myCommunities" } | 
+/**
+ * Everything about one community you're in: its channels, categories,
+ * members and the latest event number.
+ */
+{ type: "community"; community: string } | 
+/**
+ * Change a community's name or description. Owner only.
+ */
+{ type: "updateCommunity"; community: string; name?: string | null; description?: string | null } | 
+/**
+ * Add a channel or voice channel, at the end of `category` (or above
+ * every category when `None`).
+ */
+{ type: "createChannel"; community: string; name: string; kind: ChannelKind; category?: string | null } | 
+/**
+ * Rename a channel or change its topic.
+ */
+{ type: "updateChannel"; channel: string; name?: string | null; topic?: string | null } | 
+/**
+ * Delete a channel and its messages.
+ */
+{ type: "deleteChannel"; channel: string } | 
+/**
+ * Add a category, after the others.
+ */
+{ type: "createCategory"; community: string; name: string } | 
+/**
+ * Rename a category.
+ */
+{ type: "updateCategory"; category: string; name: string } | 
+/**
+ * Delete a category. Its channels move above every category.
+ */
+{ type: "deleteCategory"; category: string } | 
+/**
+ * Put the community's channels and categories in this order, in one
+ * step. `layout` must list every category and channel exactly once,
+ * so a move can never leave a gap or a duplicate.
+ */
+{ type: "setLayout"; community: string; layout: Layout } | 
+/**
+ * A page of a channel's messages, newest first, older than `before`
+ * (a message id) when given.
+ */
+{ type: "messages"; channel: string; before?: string | null; limit: number } | 
+/**
+ * Send a message. `nonce` is the app's own id for it, so sending again
+ * after a lost answer doesn't post it twice.
+ */
+{ type: "send"; channel: string; text: string; nonce: string; replyTo?: string | null } | 
+/**
+ * Change your own message.
+ */
+{ type: "edit"; message: string; text: string } | 
+/**
+ * Delete your own message, or anyone's as owner or moderator.
+ */
+{ type: "delete"; message: string } | 
+/**
+ * Add (`on`) or take back a reaction.
+ */
+{ type: "react"; message: string; emoji: string; on: boolean } | 
+/**
+ * "I'm typing in this channel." Live only; send again every few seconds.
+ */
+{ type: "typing"; channel: string } | 
+/**
+ * Make an invite. `max_uses` and `expires_at` (seconds since the
+ * epoch) limit it when given.
+ */
+{ type: "createInvite"; community: string; maxUses?: number | null; expiresAt?: number | null } | 
+/**
+ * The community's invites that still work.
+ */
+{ type: "invites"; community: string } | 
+/**
+ * Stop an invite working.
+ */
+{ type: "revokeInvite"; community: string; code: string } | 
+/**
+ * Remove someone; they can join again with a new invite.
+ */
+{ type: "remove"; community: string; identity: string } | 
+/**
+ * Remove someone and stop their identity joining again.
+ */
+{ type: "ban"; community: string; identity: string } | 
+/**
+ * Let a banned identity join again.
+ */
+{ type: "unban"; community: string; identity: string } | 
+/**
+ * Live events, after event number `after` (0 for none missed). The
+ * stream stays open; the server sends [`CommunityResponse::Subscribed`]
+ * first, then [`LiveEvent`] frames.
+ */
+{ type: "subscribe"; after: number }
+
+export type CommunityResponse = { type: "info"; server: ServerInfo } | 
+/**
+ * Signed in as `identity`.
+ */
+{ type: "welcome"; identity: string; server: ServerInfo } | { type: "invite"; preview: InvitePreview } | { type: "communities"; communities: CommunitySummary[] } | { type: "community"; community: CommunityState } | { type: "channel"; channel: Channel } | { type: "category"; category: Category } | { type: "messages"; messages: Message[]; more: boolean } | { type: "message"; message: Message } | { type: "invites"; invites: Invite[] } | { type: "createdInvite"; invite: Invite } | 
+/**
+ * Live events follow on this stream. `latest` is the server's newest
+ * event number.
+ */
+{ type: "subscribed"; latest: number } | { type: "ok" } | { type: "error"; message: string; code: CommunityErrorCode }
+
+export type CommunityState = { summary: CommunitySummary; channels: Channel[]; categories: Category[]; layout: Layout; members: Member[]; 
+/**
+ * Your own role here.
+ */
+role: Role; 
+/**
+ * The newest event number when this was read: subscribe after it.
+ */
+latest: number }
+
+export type CommunitySummary = { 
+/**
+ * The community's key, base64url.
+ */
+id: string; name: string; description?: string; members: number }
+
 export type DepositResponse = { id: string }
 
 /**
@@ -121,6 +342,16 @@ ts: number;
  */
 sig: string }
 
+export type EventKind = { type: "messageNew"; message: Message } | { type: "messageEdited"; message: Message } | { type: "messageDeleted"; channel: string; message: string } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | { type: "communityUpdated"; summary: CommunitySummary } | { type: "channelCreated"; channel: Channel } | { type: "channelUpdated"; channel: Channel } | { type: "channelDeleted"; channel: string } | { type: "categoryCreated"; category: Category } | { type: "categoryUpdated"; category: Category } | { type: "categoryDeleted"; category: string } | { type: "layoutChanged"; layout: Layout } | { type: "memberJoined"; member: Member } | 
+/**
+ * Left, or was removed or banned.
+ */
+{ type: "memberLeft"; identity: string } | 
+/**
+ * Any event a newer server sends: ignore it.
+ */
+{ type: "unknown" }
+
 export type Health = { ok: boolean; version: string }
 
 /**
@@ -156,6 +387,40 @@ export type InboxStatus = { rule: InboxRule; messages: number; bytes: number;
  */
 oldest: number | null }
 
+export type Invite = { code: string; community: string; 
+/**
+ * Who made it.
+ */
+by: string; uses: number; maxUses?: number | null; expiresAt?: number | null; 
+/**
+ * The invite link to share.
+ */
+link: string }
+
+/**
+ * A link that lets someone join a community.
+ * `selfchat://community/<base64url JSON>`.
+ */
+export type InviteLink = { v: number; 
+/**
+ * The community server's iroh id, base64url.
+ */
+server: string; 
+/**
+ * A relay where the server was reachable. Hint only.
+ */
+relay?: string | null; 
+/**
+ * The invite's code, as the server made it.
+ */
+code: string }
+
+export type InvitePreview = { community: CommunitySummary; 
+/**
+ * Whether you're already in it (only known after signing in).
+ */
+joined?: boolean }
+
 export type JsonValue = null | boolean | number | string | JsonValue[] | Partial<{ [key in string]: JsonValue }>
 
 /**
@@ -170,6 +435,28 @@ export type Keep =
  * `"forever"`
  */
 "forever"
+
+/**
+ * The order of a community's channel list: channels above every
+ * category, then each category with its channels.
+ */
+export type Layout = { loose: string[]; categories: LayoutCategory[] }
+
+export type LayoutCategory = { id: string; channels: string[] }
+
+/**
+ * One change, sent on a [`CommunityRequest::Subscribe`] stream.
+ */
+export type LiveEvent = { 
+/**
+ * The event's number, counting up across the server; 0 for live-only
+ * events (typing, presence), which aren't kept.
+ */
+id: number; community: string; 
+/**
+ * Milliseconds since the epoch.
+ */
+at: number; event: EventKind }
 
 export type MailboxItem = { id: string; envelope: Envelope; 
 /**
@@ -234,6 +521,34 @@ export type MailboxStatus = { limits: MailboxLimits; inboxes: InboxStatus[]; sib
  * All mail held, in bytes, including mail for the owner by identity.
  */
 bytes: number }
+
+export type Member = { 
+/**
+ * Their selfchat identity, base64url.
+ */
+identity: string; role: Role; 
+/**
+ * Seconds since the epoch.
+ */
+joinedAt: number; 
+/**
+ * Connected to the server right now.
+ */
+online?: boolean }
+
+export type Message = { id: string; channel: string; 
+/**
+ * The author's identity, base64url.
+ */
+author: string; text: string; 
+/**
+ * The app's id for it, from [`CommunityRequest::Send`].
+ */
+nonce: string; replyTo?: string | null; 
+/**
+ * Milliseconds since the epoch.
+ */
+sentAt: number; editedAt?: number | null; reactions?: Reaction[] }
 
 export type Mode = 
 /**
@@ -329,6 +644,25 @@ export type OwnerCommand =
  */
 { type: "shareGifs"; on: boolean }
 
+/**
+ * The link `selfchat-community owner-link` shows: whoever opens it first
+ * creates a community on that server and becomes its owner.
+ * `selfchat://community-owner/<base64url JSON>`.
+ */
+export type OwnerLink = { v: number; 
+/**
+ * The community server's iroh id, base64url.
+ */
+server: string; 
+/**
+ * A relay where the server was reachable. Hint only.
+ */
+relay?: string | null; 
+/**
+ * The one-time owner token, base64url.
+ */
+token: string }
+
 export type PairRequest = { code: string; cert: DeviceCert }
 
 export type PairResponse = { 
@@ -354,6 +688,28 @@ relay?: string | null;
  * Where the mailbox's HTTP API is, e.g. "https://mailbox.example.com".
  */
 url?: string | null }
+
+export type Reaction = { emoji: string; 
+/**
+ * Who reacted, by identity.
+ */
+by: string[] }
+
+export type Role = "owner" | "moderator" | "member" | 
+/**
+ * Any role a newer server sends.
+ */
+"other"
+
+export type ServerInfo = { protocol: number; 
+/**
+ * The server program's version.
+ */
+version: string; 
+/**
+ * What it can do: `"communities"`, `"invites"`, `"live"` so far.
+ */
+features?: string[] }
 
 /**
  * From the mailbox server to the device that made the token.

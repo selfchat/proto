@@ -13,6 +13,7 @@
 //!   opaque inbox ([`inbox`]) and padded to fixed sizes ([`padding`])
 //! - mailboxes: allow-lists, limits, offers and owner commands ([`mailbox`])
 //! - the signed event log communities are built on ([`event`])
+//! - talking to a community server over iroh: signing in, communities, channels, messages, invites and live events ([`community`])
 //! - pairing an app with a mailbox server ([`pairing`]) and talking to it over iroh ([`node`])
 //! - `/.well-known/selfchat` and the server API types ([`api`])
 //!
@@ -23,6 +24,7 @@ pub mod api;
 pub mod auth;
 pub mod call;
 pub mod code;
+pub mod community;
 pub mod dm;
 pub mod envelope;
 pub mod error;
