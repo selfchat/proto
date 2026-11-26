@@ -1,0 +1,47 @@
+name: CI
+
+# Docs-only changes skip CI; the Security workflow still scans them.
+on:
+  push:
+    branches: [main]
+    paths-ignore: ["**.md", ".claude/**"]
+  pull_request:
+    paths-ignore: ["**.md", ".claude/**"]
+  workflow_dispatch:
+
+# Pull requests run their own code: they get read access only.
+permissions:
+  contents: read
+
+# Builds share one machine: at most four compile jobs at a time.
+env:
+  CARGO_BUILD_JOBS: "4"
+
+# A new push to a pull request cancels its run still in progress.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+# On the machine CI_RUNNER names while the repository is private, and on
+# GitHub's runners once it's public or for forks, so pull request code
+# never runs on our own machine then.
+jobs:
+  test:
+    name: Tests
+    runs-on: ${{ (github.event.pull_request.head.repo.fork || !github.event.repository.private) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
+        with:
+          toolchain: stable
+          components: clippy
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          # Pull requests reuse main's cache instead of uploading their own.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo test --workspace --locked
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: API types are up to date
+        run: |
+          cargo run -p selfchat-proto --features specta --bin export-api-types
+          git diff --exit-code packages/server-api

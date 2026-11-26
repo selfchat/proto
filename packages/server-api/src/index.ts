@@ -202,7 +202,13 @@ fileKeep: Keep;
  * Only these devices (iroh ids) may deposit. Empty: anyone may, which
  * is the default, since envelopes don't name their sender.
  */
-onlyFrom: string[] }
+onlyFrom: string[]; 
+/**
+ * From 0.25: how many of each owner's backups are kept, newest first,
+ * from 1 to [`MAX_BACKUPS_KEPT`]. Unset: the mailbox's own setting (3
+ * unless its operator changed it). Older mailboxes ignore it.
+ */
+backupsKept?: number | null }
 
 export type MailboxList = { items: MailboxItem[] }
 
