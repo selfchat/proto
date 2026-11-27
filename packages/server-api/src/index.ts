@@ -64,6 +64,10 @@ export type CommunityErrorCode =
  */
 "unsupported" | 
 /**
+ * The voice channel already has as many people as it allows.
+ */
+"full" | 
+/**
  * Something went wrong on the server; trying again may work.
  */
 "server" | 
@@ -197,6 +201,21 @@ export type CommunityRequest =
  */
 { type: "unban"; community: string; identity: string } | 
 /**
+ * Join a voice channel with this connection, leaving any other voice
+ * channel you're in (on any of your devices). Answered with
+ * [`CommunityResponse::Voice`]; audio may start then.
+ */
+{ type: "joinVoice"; channel: string; muted?: boolean; soundOff?: boolean } | 
+/**
+ * Leave the voice channel this connection is in.
+ */
+{ type: "leaveVoice" } | 
+/**
+ * Your microphone or sound changed while in a voice channel, so
+ * everyone can see it.
+ */
+{ type: "voiceState"; muted: boolean; soundOff: boolean } | 
+/**
  * Live events, after event number `after` (0 for none missed). The
  * stream stays open; the server sends [`CommunityResponse::Subscribed`]
  * first, then [`LiveEvent`] frames.
@@ -212,7 +231,12 @@ export type CommunityResponse = { type: "info"; server: ServerInfo } |
  * Live events follow on this stream. `latest` is the server's newest
  * event number.
  */
-{ type: "subscribed"; latest: number } | { type: "ok" } | { type: "error"; message: string; code: CommunityErrorCode }
+{ type: "subscribed"; latest: number } | 
+/**
+ * You're in a voice channel: `you` is your own entry, `members` everyone
+ * in it (you included).
+ */
+{ type: "voice"; channel: string; you: VoiceMember; members: VoiceMember[] } | { type: "ok" } | { type: "error"; message: string; code: CommunityErrorCode }
 
 export type CommunityState = { summary: CommunitySummary; channels: Channel[]; categories: Category[]; layout: Layout; members: Member[]; 
 /**
@@ -222,7 +246,11 @@ role: Role;
 /**
  * The newest event number when this was read: subscribe after it.
  */
-latest: number }
+latest: number; 
+/**
+ * Who's in the community's voice channels right now.
+ */
+voice?: VoiceMember[] }
 
 export type CommunitySummary = { 
 /**
@@ -347,6 +375,19 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  * Left, or was removed or banned.
  */
 { type: "memberLeft"; identity: string } | 
+/**
+ * Someone joined a voice channel. Live only.
+ */
+{ type: "voiceJoined"; member: VoiceMember } | 
+/**
+ * Someone in a voice channel turned their microphone or sound off or on.
+ * Live only.
+ */
+{ type: "voiceUpdated"; member: VoiceMember } | 
+/**
+ * Someone left a voice channel. Live only.
+ */
+{ type: "voiceLeft"; channel: string; identity: string } | 
 /**
  * Any event a newer server sends: ignore it.
  */
@@ -787,6 +828,28 @@ command: string;
  * Ed25519 by the device key, base64url.
  */
 sig: string }
+
+/**
+ * Someone in a voice channel.
+ */
+export type VoiceMember = { channel: string; 
+/**
+ * Their selfchat identity, base64url.
+ */
+identity: string; 
+/**
+ * Their number in this voice channel while they're in it, which
+ * [`VoiceAudio::from`] uses instead of their whole identity.
+ */
+id: number; 
+/**
+ * Their microphone is off.
+ */
+muted?: boolean; 
+/**
+ * Their sound is off: they hear nobody.
+ */
+soundOff?: boolean }
 
 /**
  * What a server is and speaks. The app's sign-in screen shows this.
