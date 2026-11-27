@@ -24,6 +24,18 @@
 //! communities it's in, and only channels it may see), then live events.
 //! Typing and presence aren't kept: they're live only, numbered 0.
 //!
+//! **Voice channels.** [`CommunityRequest::JoinVoice`] puts this connection
+//! in a voice channel (and out of any other: one voice channel per person).
+//! Audio then travels as QUIC datagrams on the same connection. The app
+//! sends its voice as [`crate::call::AudioPacket`]s, the same as in a call;
+//! the server sends each one on to everyone else in the channel as a
+//! [`VoiceAudio`], which says whose voice it is by their [`VoiceMember::id`].
+//! Nobody with their sound off is sent anything. Who's in each voice channel
+//! is part of [`CommunityState::voice`], and changes arrive as live events
+//! ([`EventKind::VoiceJoined`], [`EventKind::VoiceUpdated`],
+//! [`EventKind::VoiceLeft`]). Closing the connection leaves the channel. Like
+//! the channels, voice isn't end-to-end encrypted: the server passes it on.
+//!
 //! **Older and newer apps.** Unknown requests are answered with
 //! [`CommunityErrorCode::Unsupported`]; unknown events and fields are
 //! ignored ([`EventKind::Unknown`]). [`ServerInfo::features`] says what a
@@ -53,6 +65,8 @@ pub mod limits {
     pub const PAGE: u32 = 100;
     /// Characters in a reaction (one emoji, possibly several code points).
     pub const REACTION: usize = 32;
+    /// People in one voice channel.
+    pub const VOICE_CHANNEL: usize = 25;
 }
 
 // Links ----------------------------------------------------------------------
@@ -239,6 +253,24 @@ pub enum CommunityRequest {
     /// Let a banned identity join again.
     Unban { community: String, identity: String },
 
+    /// Join a voice channel with this connection, leaving any other voice
+    /// channel you're in (on any of your devices). Answered with
+    /// [`CommunityResponse::Voice`]; audio may start then.
+    #[serde(rename_all = "camelCase")]
+    JoinVoice {
+        channel: String,
+        #[serde(default)]
+        muted: bool,
+        #[serde(default)]
+        sound_off: bool,
+    },
+    /// Leave the voice channel this connection is in.
+    LeaveVoice,
+    /// Your microphone or sound changed while in a voice channel, so
+    /// everyone can see it.
+    #[serde(rename_all = "camelCase")]
+    VoiceState { muted: bool, sound_off: bool },
+
     /// Live events, after event number `after` (0 for none missed). The
     /// stream stays open; the server sends [`CommunityResponse::Subscribed`]
     /// first, then [`LiveEvent`] frames.
@@ -264,6 +296,9 @@ pub enum CommunityResponse {
     /// Live events follow on this stream. `latest` is the server's newest
     /// event number.
     Subscribed { latest: u64 },
+    /// You're in a voice channel: `you` is your own entry, `members` everyone
+    /// in it (you included).
+    Voice { channel: String, you: VoiceMember, members: Vec<VoiceMember> },
     Ok,
     Error {
         message: String,
@@ -294,6 +329,8 @@ pub enum CommunityErrorCode {
     TooMany,
     /// This server doesn't know this request.
     Unsupported,
+    /// The voice channel already has as many people as it allows.
+    Full,
     /// Something went wrong on the server; trying again may work.
     Server,
     /// Any code a newer server sends.
@@ -350,6 +387,28 @@ pub struct CommunityState {
     pub role: Role,
     /// The newest event number when this was read: subscribe after it.
     pub latest: u64,
+    /// Who's in the community's voice channels right now.
+    #[serde(default)]
+    pub voice: Vec<VoiceMember>,
+}
+
+/// Someone in a voice channel.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct VoiceMember {
+    pub channel: String,
+    /// Their selfchat identity, base64url.
+    pub identity: String,
+    /// Their number in this voice channel while they're in it, which
+    /// [`VoiceAudio::from`] uses instead of their whole identity.
+    pub id: u32,
+    /// Their microphone is off.
+    #[serde(default)]
+    pub muted: bool,
+    /// Their sound is off: they hear nobody.
+    #[serde(default)]
+    pub sound_off: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -528,9 +587,63 @@ pub enum EventKind {
     MemberJoined { member: Member },
     /// Left, or was removed or banned.
     MemberLeft { identity: String },
+    /// Someone joined a voice channel. Live only.
+    VoiceJoined { member: VoiceMember },
+    /// Someone in a voice channel turned their microphone or sound off or on.
+    /// Live only.
+    VoiceUpdated { member: VoiceMember },
+    /// Someone left a voice channel. Live only.
+    VoiceLeft { channel: String, identity: String },
     /// Any event a newer server sends: ignore it.
     #[serde(other)]
     Unknown,
+}
+
+// Voice ----------------------------------------------------------------------
+
+/// The kind byte that starts a [`VoiceAudio`]. Different from the call
+/// datagrams' kinds, so the two are never mistaken for each other.
+const VOICE_AUDIO: u8 = 16;
+
+/// One datagram of someone's voice, sent on by the community server: a kind
+/// byte (16), the speaker's 4-byte big-endian [`VoiceMember::id`], then
+/// their [`crate::call::AudioPacket`] as they sent it, without its kind
+/// byte (a 4-byte sequence number and the Opus payload).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceAudio<'a> {
+    pub from: u32,
+    pub seq: u32,
+    pub opus: &'a [u8],
+}
+
+impl<'a> VoiceAudio<'a> {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(9 + self.opus.len());
+        out.push(VOICE_AUDIO);
+        out.extend_from_slice(&self.from.to_be_bytes());
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(self.opus);
+        out
+    }
+
+    /// `None` for a datagram of another kind, or one that's too short or
+    /// too long.
+    pub fn decode(datagram: &'a [u8]) -> Option<Self> {
+        let (&kind, rest) = datagram.split_first()?;
+        if kind != VOICE_AUDIO || rest.len() < 8 || rest.len() - 8 > crate::call::MAX_PAYLOAD {
+            return None;
+        }
+        Some(Self {
+            from: u32::from_be_bytes(rest[..4].try_into().ok()?),
+            seq: u32::from_be_bytes(rest[4..8].try_into().ok()?),
+            opus: &rest[8..],
+        })
+    }
+
+    /// Someone's [`crate::call::AudioPacket`], to send on as theirs.
+    pub fn forward(from: u32, packet: &crate::call::AudioPacket<'_>) -> Vec<u8> {
+        VoiceAudio { from, seq: packet.seq, opus: packet.opus }.encode()
+    }
 }
 
 #[cfg(test)]
@@ -590,6 +703,34 @@ mod tests {
         assert_eq!(code, CommunityErrorCode::Other);
         let role: Role = serde_json::from_str(r#""admin""#).unwrap();
         assert_eq!(role, Role::Other);
+    }
+
+    #[test]
+    fn voice_audio_round_trips_and_differs_from_call_audio() {
+        use crate::call::AudioPacket;
+        let opus = [9u8; 60];
+        let theirs = AudioPacket { seq: 7, opus: &opus }.encode();
+        let packet = AudioPacket::decode(&theirs).unwrap();
+        let forwarded = VoiceAudio::forward(3, &packet);
+        assert_eq!(VoiceAudio::decode(&forwarded), Some(VoiceAudio { from: 3, seq: 7, opus: &opus }));
+        assert_eq!(AudioPacket::decode(&forwarded), None, "a call never takes it for its own");
+        assert_eq!(VoiceAudio::decode(&theirs), None);
+        assert_eq!(VoiceAudio::decode(&[16, 0, 0, 0, 1]), None, "too short");
+        let too_long = VoiceAudio { from: 1, seq: 1, opus: &[0; crate::call::MAX_PAYLOAD + 1] }.encode();
+        assert_eq!(VoiceAudio::decode(&too_long), None);
+    }
+
+    #[test]
+    fn voice_requests_and_state() {
+        let join: CommunityRequest = serde_json::from_str(r#"{"type":"joinVoice","channel":"v1"}"#).unwrap();
+        assert_eq!(join, CommunityRequest::JoinVoice { channel: "v1".into(), muted: false, sound_off: false });
+        let state = CommunityRequest::VoiceState { muted: true, sound_off: false };
+        assert_eq!(serde_json::to_value(&state).unwrap()["soundOff"], false);
+        // A state from a server without voice still reads.
+        let old = r#"{"summary":{"id":"c","name":"Book club","members":1},"channels":[],"categories":[],"layout":{"loose":[],"categories":[]},"members":[],"role":"owner","latest":0}"#;
+        assert!(serde_json::from_str::<CommunityState>(old).unwrap().voice.is_empty());
+        let code: CommunityErrorCode = serde_json::from_str(r#""full""#).unwrap();
+        assert_eq!(code, CommunityErrorCode::Full);
     }
 
     #[test]
