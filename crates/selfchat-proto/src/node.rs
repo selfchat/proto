@@ -42,7 +42,9 @@
 //! in [`crate::api::NodeStatus`]) and `"setup"` (started with a
 //! [`crate::setup::SetupToken`]); from 0.16 `"gifs"` (GIF search, when the
 //! mailbox is set up with a GIF service); from 0.17 `"gifsForFriends"` (the
-//! friends it holds mail for may search GIFs through it too).
+//! friends it holds mail for may search GIFs through it too); from 0.29
+//! `"wake"` (it wakes the owner's phones when mail arrives:
+//! [`crate::mailbox::OwnerCommand::SetWake`], [`crate::push`]).
 
 use serde::{Deserialize, Serialize};
 
