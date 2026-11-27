@@ -7,6 +7,7 @@ use selfchat_proto::mailbox::{
 use selfchat_proto::node::ErrorCode;
 use selfchat_proto::{api::*, envelope::Envelope, event::Event, identity::DeviceCert, pairing::PairingLink};
 use selfchat_proto::setup::{SetupHello, SetupReply, SetupToken};
+use selfchat_proto::community::{CommunityErrorCode, CommunityRequest, CommunityResponse, InviteLink, LiveEvent, OwnerLink};
 use specta::TypeCollection;
 use specta_typescript::{BigIntExportBehavior, Typescript};
 
@@ -45,7 +46,13 @@ fn main() {
         .register::<MailboxStatus>()
         .register::<SetupToken>()
         .register::<SetupHello>()
-        .register::<SetupReply>();
+        .register::<SetupReply>()
+        .register::<OwnerLink>()
+        .register::<InviteLink>()
+        .register::<CommunityRequest>()
+        .register::<CommunityResponse>()
+        .register::<CommunityErrorCode>()
+        .register::<LiveEvent>();
 
     let out = concat!(env!("CARGO_MANIFEST_DIR"), "/../../packages/server-api/src/index.ts");
     Typescript::default()
