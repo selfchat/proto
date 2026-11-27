@@ -1,4 +1,4 @@
-//! Voice calls between two devices, from 0.20.
+//! Voice and video calls between two devices, from 0.20 (video from 0.27).
 //!
 //! 1. The caller sends [`Request::Ring`](crate::dm::Request::Ring) to each of
 //!    the friend's devices over [`crate::dm`].
@@ -57,6 +57,24 @@
 //! strict NAT, whether it's on Tailscale). Together with its own, a device
 //! can say why a connection goes through a relay: one side's network, both
 //! routers, or neither. It says nothing about where the device is.
+//!
+//! ## Video, from 0.27
+//!
+//! A device that can show video says so in its [`StatusPacket`]
+//! (`video`). Only to such a device, it may send the picture from its
+//! camera and its shared screen, each a *track* ([`VideoTrack`]), encoded
+//! by the sending app with a codec it names (a WebCodecs codec string, such
+//! as `avc1.42e01f` or `vp8`). Its [`StatusPacket`] says which tracks are
+//! on (`camera`, `screen`); a track that's off shows the person's picture
+//! again.
+//!
+//! Each encoded frame goes on a QUIC unidirectional stream of its own,
+//! which holds one [`VideoFrame`] header and then the frame's bytes until
+//! the stream ends. Frames are too big for a datagram, and a stream each
+//! lets the sender give up on a late frame (by resetting its stream)
+//! without holding up the next one or the voice. A receiver that missed a
+//! frame waits for the next keyframe. Apps before 0.27 never say `video`,
+//! so they're never sent a stream.
 
 use serde::{Deserialize, Serialize};
 
@@ -164,6 +182,9 @@ const STATUS: u8 = 2;
 const STATUS_MUTED: u8 = 1;
 const STATUS_SOUND_OFF: u8 = 2;
 const STATUS_LEAVING: u8 = 4;
+const STATUS_VIDEO: u8 = 8;
+const STATUS_CAMERA: u8 = 16;
+const STATUS_SCREEN: u8 = 32;
 
 /// From 0.23: one datagram telling the other side your state: a kind byte
 /// (2), then one byte of flags. Sent when it changes, and now and then
@@ -179,6 +200,13 @@ pub struct StatusPacket {
     /// connections, so people hanging up at the same moment each know
     /// whether they're the last to leave.
     pub leaving: bool,
+    /// From 0.27: you can show video, so the other side may send you its
+    /// tracks. Never set by older apps, so they're never sent video.
+    pub video: bool,
+    /// From 0.27: your camera is on.
+    pub camera: bool,
+    /// From 0.27: you're sharing your screen.
+    pub screen: bool,
 }
 
 impl StatusPacket {
@@ -193,6 +221,15 @@ impl StatusPacket {
         if self.leaving {
             flags |= STATUS_LEAVING;
         }
+        if self.video {
+            flags |= STATUS_VIDEO;
+        }
+        if self.camera {
+            flags |= STATUS_CAMERA;
+        }
+        if self.screen {
+            flags |= STATUS_SCREEN;
+        }
         [STATUS, flags]
     }
 
@@ -204,10 +241,127 @@ impl StatusPacket {
                 muted: flags & STATUS_MUTED != 0,
                 sound_off: flags & STATUS_SOUND_OFF != 0,
                 leaving: flags & STATUS_LEAVING != 0,
+                video: flags & STATUS_VIDEO != 0,
+                camera: flags & STATUS_CAMERA != 0,
+                screen: flags & STATUS_SCREEN != 0,
             }),
             _ => None,
         }
     }
+}
+
+/// The first byte of a video stream.
+const VIDEO: u8 = 4;
+const VIDEO_KEYFRAME: u8 = 1;
+
+/// Largest encoded frame accepted. A 1080p keyframe is far smaller.
+pub const MAX_VIDEO_FRAME: usize = 4 * 1024 * 1024;
+/// Longest codec string.
+pub const MAX_CODEC: usize = 64;
+/// Bytes in a [`VideoFrame`] header before its codec string.
+const VIDEO_HEADER: usize = 1 + 1 + 1 + 4 + 8 + 2 + 2 + 1;
+
+/// Which picture a video stream belongs to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum VideoTrack {
+    /// The camera.
+    Camera,
+    /// A shared screen or window.
+    Screen,
+}
+
+impl VideoTrack {
+    fn byte(self) -> u8 {
+        match self {
+            VideoTrack::Camera => 0,
+            VideoTrack::Screen => 1,
+        }
+    }
+
+    fn from_byte(b: u8) -> Option<Self> {
+        match b {
+            0 => Some(VideoTrack::Camera),
+            1 => Some(VideoTrack::Screen),
+            _ => None,
+        }
+    }
+}
+
+/// From 0.27: the start of a video stream, before the frame's bytes. A
+/// kind byte (4), the track (0 camera, 1 screen), flags (1: a keyframe,
+/// which decodes on its own), a 4-byte sequence number that goes up by one
+/// per frame of the track, the frame's time in microseconds (8 bytes), its
+/// width and height (2 bytes each), the codec string's length (1 byte) and
+/// the codec string. Numbers are big-endian. The rest of the stream is the
+/// encoded frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VideoFrame {
+    pub track: VideoTrack,
+    pub keyframe: bool,
+    pub seq: u32,
+    /// When the frame was captured, in microseconds on the sender's clock.
+    /// Only the differences mean anything.
+    pub timestamp_us: u64,
+    pub width: u16,
+    pub height: u16,
+    /// The WebCodecs codec string the frame was encoded with.
+    pub codec: String,
+}
+
+impl VideoFrame {
+    /// The most bytes a video stream can hold: read no more than this.
+    pub const MAX_STREAM: usize = VIDEO_HEADER + MAX_CODEC + MAX_VIDEO_FRAME;
+
+    /// The header, then `data`: what to write on the frame's stream.
+    /// `None` if the codec string is empty, too long or not plain, or the
+    /// frame is empty or too big.
+    pub fn encode(&self, data: &[u8]) -> Option<Vec<u8>> {
+        if !valid_codec(&self.codec) || data.is_empty() || data.len() > MAX_VIDEO_FRAME {
+            return None;
+        }
+        let mut out = Vec::with_capacity(VIDEO_HEADER + self.codec.len() + data.len());
+        out.push(VIDEO);
+        out.push(self.track.byte());
+        out.push(if self.keyframe { VIDEO_KEYFRAME } else { 0 });
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.extend_from_slice(&self.timestamp_us.to_be_bytes());
+        out.extend_from_slice(&self.width.to_be_bytes());
+        out.extend_from_slice(&self.height.to_be_bytes());
+        out.push(self.codec.len() as u8);
+        out.extend_from_slice(self.codec.as_bytes());
+        out.extend_from_slice(data);
+        Some(out)
+    }
+
+    /// Reads a whole stream: the header and the frame's bytes. `None` for
+    /// anything else: another kind, an unknown track, a bad codec string, a
+    /// frame that's empty or too big, or one that's cut short.
+    pub fn decode(stream: &[u8]) -> Option<(Self, &[u8])> {
+        if stream.len() < VIDEO_HEADER || stream[0] != VIDEO {
+            return None;
+        }
+        let track = VideoTrack::from_byte(stream[1])?;
+        let keyframe = stream[2] & VIDEO_KEYFRAME != 0;
+        let seq = u32::from_be_bytes(stream[3..7].try_into().ok()?);
+        let timestamp_us = u64::from_be_bytes(stream[7..15].try_into().ok()?);
+        let width = u16::from_be_bytes(stream[15..17].try_into().ok()?);
+        let height = u16::from_be_bytes(stream[17..19].try_into().ok()?);
+        let codec_end = VIDEO_HEADER + stream[19] as usize;
+        let codec = std::str::from_utf8(stream.get(VIDEO_HEADER..codec_end)?).ok()?;
+        if !valid_codec(codec) {
+            return None;
+        }
+        let data = &stream[codec_end..];
+        if data.is_empty() || data.len() > MAX_VIDEO_FRAME {
+            return None;
+        }
+        Some((Self { track, keyframe, seq, timestamp_us, width, height, codec: codec.to_owned() }, data))
+    }
+}
+
+/// A codec string: a few plain characters, like `avc1.42e01f` or `vp8`.
+fn valid_codec(codec: &str) -> bool {
+    !codec.is_empty() && codec.len() <= MAX_CODEC && codec.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
 /// The kind byte that starts a [`NetworkPacket`].
@@ -304,7 +458,7 @@ mod tests {
 
     #[test]
     fn status_packets_round_trip() {
-        let p = StatusPacket { muted: true, sound_off: false, leaving: true };
+        let p = StatusPacket { muted: true, sound_off: false, leaving: true, ..Default::default() };
         assert_eq!(p.encode(), [2, 5]);
         assert_eq!(StatusPacket::decode(&p.encode()), Some(p));
         // Audio isn't a status, and a status isn't audio.
@@ -312,6 +466,71 @@ mod tests {
         assert_eq!(AudioPacket::decode(&p.encode()), None);
         // Flags from a later version are ignored.
         assert_eq!(StatusPacket::decode(&[2, 0x80]), Some(StatusPacket::default()));
+    }
+
+    #[test]
+    fn video_and_its_tracks_are_status_flags() {
+        let p = StatusPacket { video: true, camera: true, ..Default::default() };
+        assert_eq!(p.encode(), [2, 8 | 16]);
+        assert_eq!(StatusPacket::decode(&p.encode()), Some(p));
+        let sharing = StatusPacket { video: true, screen: true, ..Default::default() };
+        assert_eq!(StatusPacket::decode(&sharing.encode()), Some(sharing));
+        // An older app's status says it can't show video.
+        assert!(!StatusPacket::decode(&[2, 1]).unwrap().video);
+    }
+
+    fn frame() -> VideoFrame {
+        VideoFrame {
+            track: VideoTrack::Screen,
+            keyframe: true,
+            seq: 7,
+            timestamp_us: 0x0102_0304_0506_0708,
+            width: 1920,
+            height: 1080,
+            codec: "avc1.42e01f".into(),
+        }
+    }
+
+    #[test]
+    fn video_frames_round_trip() {
+        let f = frame();
+        let bytes = f.encode(&[1, 2, 3]).unwrap();
+        assert_eq!(&bytes[..3], &[4, 1, 1]);
+        assert_eq!(bytes[19] as usize, "avc1.42e01f".len());
+        let (got, data) = VideoFrame::decode(&bytes).unwrap();
+        assert_eq!(got, f);
+        assert_eq!(data, &[1, 2, 3]);
+        let camera = VideoFrame { track: VideoTrack::Camera, keyframe: false, codec: "vp8".into(), ..frame() };
+        let (got, _) = VideoFrame::decode(&camera.encode(&[9]).unwrap()).unwrap();
+        assert_eq!(got, camera);
+    }
+
+    #[test]
+    fn bad_video_frames_are_refused() {
+        let ok = frame().encode(&[1]).unwrap();
+        // Cut short, or no frame at all.
+        assert_eq!(VideoFrame::decode(&ok[..10]), None);
+        assert_eq!(VideoFrame::decode(&ok[..ok.len() - 1]), None);
+        assert_eq!(frame().encode(&[]), None);
+        // Another kind, or an unknown track.
+        let mut other = ok.clone();
+        other[0] = 2;
+        assert_eq!(VideoFrame::decode(&other), None);
+        let mut track = ok.clone();
+        track[1] = 9;
+        assert_eq!(VideoFrame::decode(&track), None);
+        // Codec strings: plain, short, not empty.
+        let long = "a".repeat(MAX_CODEC + 1);
+        for codec in ["", "avc1 42e01f", "vp8\n", long.as_str()] {
+            assert_eq!(VideoFrame { codec: codec.into(), ..frame() }.encode(&[1]), None, "{codec:?}");
+        }
+        let mut sneaky = ok.clone();
+        sneaky[20] = b'\n';
+        assert_eq!(VideoFrame::decode(&sneaky), None);
+        // Too big.
+        assert_eq!(frame().encode(&vec![0; MAX_VIDEO_FRAME + 1]), None);
+        // Audio isn't video.
+        assert_eq!(VideoFrame::decode(&AudioPacket { seq: 1, opus: &[0; 30] }.encode()), None);
     }
 
     #[test]
