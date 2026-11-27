@@ -75,6 +75,12 @@
 //! without holding up the next one or the voice. A receiver that missed a
 //! frame waits for the next keyframe. Apps before 0.27 never say `video`,
 //! so they're never sent a stream.
+//!
+//! Each device that can show video also says which codecs it can decode
+//! ([`VideoCodecsPacket`]), now and then like its status. A sender encodes
+//! with a codec every device it sends to can decode, the best it can
+//! (AV1, then HEVC, VP9, H.264 and VP8), so a device whose graphics card
+//! encodes AV1 uses it with others that can play it.
 
 use serde::{Deserialize, Serialize};
 
@@ -364,6 +370,74 @@ fn valid_codec(codec: &str) -> bool {
     !codec.is_empty() && codec.len() <= MAX_CODEC && codec.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'.' || b == b'-')
 }
 
+/// The kind byte that starts a [`VideoCodecsPacket`].
+const CODECS: u8 = 5;
+
+/// A family of video codecs, as [`VideoCodecsPacket`] lists them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub enum VideoCodec {
+    H264,
+    Vp8,
+    Vp9,
+    Av1,
+    Hevc,
+}
+
+impl VideoCodec {
+    /// Every family, in the order a sender prefers them: the newest and
+    /// most efficient first.
+    pub const BEST_FIRST: [VideoCodec; 5] = [VideoCodec::Av1, VideoCodec::Hevc, VideoCodec::Vp9, VideoCodec::H264, VideoCodec::Vp8];
+
+    fn bit(self) -> u8 {
+        match self {
+            VideoCodec::H264 => 1,
+            VideoCodec::Vp8 => 2,
+            VideoCodec::Vp9 => 4,
+            VideoCodec::Av1 => 8,
+            VideoCodec::Hevc => 16,
+        }
+    }
+
+    /// The family a WebCodecs codec string belongs to, if any.
+    pub fn of(codec: &str) -> Option<Self> {
+        let prefix = codec.split('.').next().unwrap_or("");
+        match prefix {
+            "avc1" | "avc3" => Some(VideoCodec::H264),
+            "vp8" => Some(VideoCodec::Vp8),
+            "vp09" | "vp9" => Some(VideoCodec::Vp9),
+            "av01" => Some(VideoCodec::Av1),
+            "hvc1" | "hev1" => Some(VideoCodec::Hevc),
+            _ => None,
+        }
+    }
+}
+
+/// From 0.27: one datagram saying which codec families this device can
+/// decode: a kind byte (5), then one byte with a bit for each (1 H.264,
+/// 2 VP8, 4 VP9, 8 AV1, 16 HEVC). Bits a version doesn't know are ignored.
+/// Apps before 0.27 ignore the datagram; a device that never sent one is
+/// sent H.264 or VP8.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct VideoCodecsPacket {
+    pub codecs: Vec<VideoCodec>,
+}
+
+impl VideoCodecsPacket {
+    pub fn encode(&self) -> [u8; 2] {
+        [CODECS, self.codecs.iter().fold(0, |b, c| b | c.bit())]
+    }
+
+    /// `None` for a datagram of another kind or the wrong length.
+    pub fn decode(datagram: &[u8]) -> Option<Self> {
+        match datagram {
+            [CODECS, bits] => Some(Self {
+                codecs: VideoCodec::BEST_FIRST.into_iter().rev().filter(|c| bits & c.bit() != 0).collect(),
+            }),
+            _ => None,
+        }
+    }
+}
+
 /// The kind byte that starts a [`NetworkPacket`].
 const NETWORK: u8 = 3;
 const NET_UDP_KNOWN: u8 = 1;
@@ -503,6 +577,23 @@ mod tests {
         let camera = VideoFrame { track: VideoTrack::Camera, keyframe: false, codec: "vp8".into(), ..frame() };
         let (got, _) = VideoFrame::decode(&camera.encode(&[9]).unwrap()).unwrap();
         assert_eq!(got, camera);
+    }
+
+    #[test]
+    fn codec_lists_round_trip_and_name_families() {
+        let p = VideoCodecsPacket { codecs: vec![VideoCodec::H264, VideoCodec::Vp8, VideoCodec::Av1] };
+        assert_eq!(p.encode(), [5, 1 | 2 | 8]);
+        let got = VideoCodecsPacket::decode(&p.encode()).unwrap();
+        assert_eq!(got.codecs.len(), 3);
+        assert!(got.codecs.contains(&VideoCodec::Av1));
+        // Bits from a later version are ignored, and other datagrams aren't lists.
+        assert_eq!(VideoCodecsPacket::decode(&[5, 0x80]).unwrap().codecs, vec![]);
+        assert_eq!(VideoCodecsPacket::decode(&[2, 1]), None);
+        assert_eq!(StatusPacket::decode(&p.encode()), None);
+        for (s, c) in [("avc1.640028", VideoCodec::H264), ("vp8", VideoCodec::Vp8), ("vp09.00.40.08", VideoCodec::Vp9), ("av01.0.08M.08", VideoCodec::Av1), ("hvc1.1.6.L120.B0", VideoCodec::Hevc)] {
+            assert_eq!(VideoCodec::of(s), Some(c), "{s}");
+        }
+        assert_eq!(VideoCodec::of("mp4a.40.2"), None);
     }
 
     #[test]
