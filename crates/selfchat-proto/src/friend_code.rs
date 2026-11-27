@@ -12,9 +12,15 @@
 //!   their own link under your name, or replay your record under another
 //!   code.
 //! - **Single use:** whoever adds you with the code overwrites the record
-//!   with [`used_record`] (knowing the code, they can publish under its key
-//!   with a later sequence number). Your device checks for that before each
-//!   republish and stops.
+//!   with [`used_record_by`] (knowing the code, they can publish under its
+//!   key with a later sequence number). Your device checks for that before
+//!   each republish and stops.
+//! - **Who used it:** the used marker is signed by the identity that used
+//!   the code, for this code ([`used_by`]). Anyone who sees a code can still
+//!   write under its key, but your device only believes a marker from
+//!   someone who then really asked to be your friend, and otherwise puts
+//!   the code back. Markers from apps before 0.27 ([`used_record`]) carry no
+//!   signature: they still read as used, and [`used_by`] says `None`.
 //! - **Version 2:** codes were 6 digits before 0.15, under a different DHT
 //!   key, so old and new codes never meet. [`is_old_code`] spots an old one
 //!   so the app can say to update selfchat.
@@ -36,6 +42,8 @@ pub const LINK_PART: usize = 200;
 /// Longest name in a record, in characters (and at most 200 bytes).
 const MAX_NAME_CHARS: usize = 64;
 const USED: &str = "u=1";
+/// Domain of a used marker's signature.
+const USED_DOMAIN: &str = "selfchat/friend-code-used/v1";
 
 /// Whether `input` is a 6-digit friend code from before 0.15, which this
 /// version can't look up.
@@ -86,10 +94,51 @@ pub fn record(link: &str, name: &str, expires_at: i64, identity: &Identity, code
     txt
 }
 
-/// The record that replaces a friend code's once someone has added its
-/// owner with it.
+/// The record that replaced a friend code's once someone had added its
+/// owner with it, before markers were signed. Apps before 0.27 write it;
+/// use [`used_record_by`].
 pub fn used_record() -> Vec<String> {
     vec![USED.into()]
+}
+
+/// What the identity that used a code signs: the code's key, when, and who.
+fn used_bytes(code: &str, at: i64, by: &str) -> Vec<u8> {
+    format!("{USED_DOMAIN}\n{}\n{at}\n{by}", code_public(code)).into_bytes()
+}
+
+/// The record that replaces a friend code's once `identity` has added its
+/// owner with it, at `at` (ms since the epoch), signed by `identity` for
+/// this code (normalized). It still starts with the plain marker, so older
+/// apps read it as used.
+pub fn used_record_by(identity: &Identity, code: &str, at: i64) -> Vec<String> {
+    let by = identity.id().encode();
+    let sig = identity.sign(&used_bytes(code, at, &by));
+    vec![USED.into(), format!("b={by}"), format!("t={at}"), format!("s={}", B64.encode(sig.to_bytes()))]
+}
+
+/// Who marked a code used, and when.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UsedBy {
+    /// Their identity id.
+    pub identity: String,
+    /// When they used it, in ms since the epoch, by their clock.
+    pub at: i64,
+}
+
+/// Who marked the code (normalized) used, if the record is a used marker
+/// signed by them for this code. `None` for anything else: a live record,
+/// an unsigned marker, or one signed for another code or by someone else.
+pub fn used_by(txt: &[String], code: &str) -> Option<UsedBy> {
+    if !txt.iter().any(|t| t == USED) {
+        return None;
+    }
+    let field = |k: &str| txt.iter().find_map(|t| t.strip_prefix(&format!("{k}=")).map(str::to_owned));
+    let by = field("b")?;
+    let at: i64 = field("t")?.parse().ok()?;
+    let sig = Signature::from_slice(&B64.decode(field("s")?).ok()?).ok()?;
+    let key = crate::identity::IdentityId::decode(&by)?.verifying_key()?;
+    key.verify(&used_bytes(code, at, &by), &sig).ok()?;
+    Some(UsedBy { identity: by, at })
 }
 
 /// What a friend code's record says.
@@ -208,6 +257,41 @@ mod tests {
     #[test]
     fn a_used_code_says_so() {
         assert_eq!(read_record(&used_record(), &new_code()), Some(FoundRecord::Used));
+        let (bob, _) = alice();
+        let code = new_code();
+        let txt = used_record_by(&bob, &code, 42);
+        assert!(txt.iter().all(|t| t.len() <= 255));
+        assert_eq!(read_record(&txt, &code), Some(FoundRecord::Used), "older apps read it as used too");
+        assert_eq!(txt[0], USED, "the plain marker first");
+    }
+
+    #[test]
+    fn a_used_marker_says_who_used_the_code() {
+        let (bob, _) = alice();
+        let code = new_code();
+        let txt = used_record_by(&bob, &code, 42);
+        assert_eq!(used_by(&txt, &code), Some(UsedBy { identity: bob.id().encode(), at: 42 }));
+        // An old unsigned marker, or a live record, names nobody.
+        assert_eq!(used_by(&used_record(), &code), None);
+        let (alice_id, link) = alice();
+        assert_eq!(used_by(&record(&link, "Alice", 1, &alice_id, &code), &code), None);
+    }
+
+    #[test]
+    fn a_used_marker_cant_be_moved_or_forged() {
+        let (bob, _) = alice();
+        let (mallory, _) = alice();
+        let (a, b) = (new_code(), new_code());
+        let txt = used_record_by(&bob, &a, 42);
+        assert_eq!(used_by(&txt, &b), None, "replayed under another code");
+        // Mallory names Bob on a marker she signed.
+        let mut forged = used_record_by(&mallory, &a, 42);
+        forged[1] = format!("b={}", bob.id().encode());
+        assert_eq!(used_by(&forged, &a), None);
+        // Or changes when it was used.
+        let mut later = txt.clone();
+        later[2] = "t=43".into();
+        assert_eq!(used_by(&later, &a), None);
     }
 
     #[test]
