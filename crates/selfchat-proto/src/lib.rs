@@ -40,6 +40,7 @@ pub mod mailbox;
 pub mod node;
 pub mod padding;
 pub mod pairing;
+pub mod push;
 pub mod record;
 pub mod recovery;
 pub mod setup;

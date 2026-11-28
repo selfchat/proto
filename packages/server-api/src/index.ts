@@ -683,7 +683,14 @@ export type OwnerCommand =
  * through it ([`crate::node::MailboxRequest::GifSearchFor`]), with the
  * owner's GIF service. Off until the owner turns it on.
  */
-{ type: "shareGifs"; on: boolean }
+{ type: "shareGifs"; on: boolean } | 
+/**
+ * From 0.29: wake `device` (one of the owner's) at `wake` when mail
+ * arrives for it, or stop waking it (`None`). Kept by this mailbox
+ * only; each phone sets it on every mailbox it uses. A mailbox that
+ * takes it says `wake` in its features. See [`crate::push`].
+ */
+{ type: "setWake"; device: string; wake: WakeTarget | null }
 
 /**
  * The link `selfchat-community owner-link` shows: whoever opens it first
@@ -729,6 +736,23 @@ relay?: string | null;
  * Where the mailbox's HTTP API is, e.g. "https://mailbox.example.com".
  */
 url?: string | null }
+
+/**
+ * Which push service a device token belongs to.
+ */
+export type PushPlatform = 
+/**
+ * Firebase Cloud Messaging: Android.
+ */
+"fcm" | 
+/**
+ * Apple Push Notification service: iPhone and iPad.
+ */
+"apns" | 
+/**
+ * Apple's sandbox, for development builds.
+ */
+"apnsSandbox"
 
 export type Reaction = { emoji: string; 
 /**
@@ -850,6 +874,21 @@ muted?: boolean;
  * Their sound is off: they hear nobody.
  */
 soundOff?: boolean }
+
+/**
+ * Where to wake one of your devices.
+ */
+export type WakeTarget = 
+/**
+ * Through the push relay at `relay` (an https URL), with the device's
+ * token from Apple or Google.
+ */
+{ type: "relay"; relay: string; platform: PushPlatform; token: string } | 
+/**
+ * A UnifiedPush endpoint (an https URL) the phone's distributor gave
+ * it: the mailbox server posts to it directly, with no relay.
+ */
+{ type: "unifiedPush"; endpoint: string }
 
 /**
  * What a server is and speaks. The app's sign-in screen shows this.

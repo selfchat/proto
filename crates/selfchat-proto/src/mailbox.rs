@@ -156,6 +156,11 @@ pub enum OwnerCommand {
     /// through it ([`crate::node::MailboxRequest::GifSearchFor`]), with the
     /// owner's GIF service. Off until the owner turns it on.
     ShareGifs { on: bool },
+    /// From 0.29: wake `device` (one of the owner's) at `wake` when mail
+    /// arrives for it, or stop waking it (`None`). Kept by this mailbox
+    /// only; each phone sets it on every mailbox it uses. A mailbox that
+    /// takes it says `wake` in its features. See [`crate::push`].
+    SetWake { device: String, wake: Option<crate::push::WakeTarget> },
 }
 
 /// Longest [`OwnerCommand::SetName`], in characters.
