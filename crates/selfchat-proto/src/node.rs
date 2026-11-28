@@ -46,7 +46,8 @@
 //! `"wake"` (it wakes the owner's phones when mail arrives:
 //! [`crate::mailbox::OwnerCommand::SetWake`], [`crate::push`]); from 0.30
 //! `"listen"` ([`MailboxRequest::Listen`]: a phone holds one quiet
-//! connection to its mailbox server and is told over it when to collect).
+//! connection to its mailbox server and is told over it when to collect)
+//! and `"ring"` (a deposit with `ring` wakes phones for a call).
 
 use serde::{Deserialize, Serialize};
 
@@ -72,7 +73,15 @@ pub enum MailboxRequest {
     /// Pair this device using a one-time code.
     Pair { code: String, cert: DeviceCert },
     /// Leave mail for one of this mailbox's owners.
-    Deposit { envelope: Envelope },
+    Deposit {
+        envelope: Envelope,
+        /// From 0.30: someone is calling. The mailbox wakes the owner's
+        /// devices with a call wake-up ([`crate::push::WakeKind::Call`])
+        /// instead of a mail one, so a closed phone rings. Older mailboxes
+        /// ignore it and wake them for mail.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        ring: bool,
+    },
     /// Mail this device hasn't acknowledged yet.
     Fetch { cert: DeviceCert, limit: u32 },
     /// "I have these; drop them for me."
@@ -264,6 +273,17 @@ pub enum SyncChange {
 mod tests {
     use super::*;
     use crate::dm::{decode_frame_body, encode_frame};
+
+    #[test]
+    fn a_ring_is_left_out_unless_set() {
+        let env = Envelope::new(&crate::identity::RecoveryWords::generate().identity().id(), b"x", 0).unwrap();
+        let plain = serde_json::to_value(MailboxRequest::Deposit { envelope: env.clone(), ring: false }).unwrap();
+        assert!(plain.get("ring").is_none(), "older mailboxes see what they always did");
+        let ring = serde_json::to_value(MailboxRequest::Deposit { envelope: env.clone(), ring: true }).unwrap();
+        assert_eq!(ring["ring"], true);
+        let old: MailboxRequest = serde_json::from_value(serde_json::json!({ "type": "deposit", "envelope": env })).unwrap();
+        assert!(matches!(old, MailboxRequest::Deposit { ring: false, .. }));
+    }
 
     #[test]
     fn listen_and_wake_are_tagged() {
