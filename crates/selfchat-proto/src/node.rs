@@ -44,7 +44,9 @@
 //! mailbox is set up with a GIF service); from 0.17 `"gifsForFriends"` (the
 //! friends it holds mail for may search GIFs through it too); from 0.29
 //! `"wake"` (it wakes the owner's phones when mail arrives:
-//! [`crate::mailbox::OwnerCommand::SetWake`], [`crate::push`]).
+//! [`crate::mailbox::OwnerCommand::SetWake`], [`crate::push`]); from 0.30
+//! `"listen"` ([`MailboxRequest::Listen`]: a phone holds one quiet
+//! connection to its mailbox server and is told over it when to collect).
 
 use serde::{Deserialize, Serialize};
 
@@ -151,6 +153,15 @@ pub enum MailboxRequest {
     /// old key from then on. Answered with [`MailboxResponse::Ok`]; sending it
     /// again is harmless.
     KeyChange { change: crate::key_change::KeyChange },
+
+    // From 0.30 ---------------------------------------------------------------
+    /// Keep this stream open and say when this device should wake: the
+    /// mailbox answers [`MailboxResponse::Ok`] once, then one
+    /// [`MailboxResponse::Wake`] frame each time mail arrives that the
+    /// owner's devices will collect, or someone calls. A wake-up carries no
+    /// message, sender or chat. A phone's background connection holds only
+    /// this, instead of the whole network. Only the owner's devices may ask.
+    Listen { cert: DeviceCert },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -190,6 +201,8 @@ pub enum MailboxResponse {
     Sync { changes: Vec<SyncChange>, next: u64, more: bool },
     /// GIFs found; ask for page `next` for more.
     Gifs { gifs: Vec<Gif>, next: Option<u32> },
+    /// On a [`MailboxRequest::Listen`] stream: wake up and collect (or ring).
+    Wake { kind: crate::push::WakeKind },
 }
 
 /// The old name of [`MailboxRequest`], kept so other code still compiles.
@@ -251,6 +264,14 @@ pub enum SyncChange {
 mod tests {
     use super::*;
     use crate::dm::{decode_frame_body, encode_frame};
+
+    #[test]
+    fn listen_and_wake_are_tagged() {
+        let wake = MailboxResponse::Wake { kind: crate::push::WakeKind::Call };
+        assert_eq!(serde_json::to_string(&wake).unwrap(), r#"{"type":"wake","kind":"call"}"#);
+        let back: MailboxResponse = serde_json::from_str(r#"{"type":"wake","kind":"mail"}"#).unwrap();
+        assert_eq!(back, MailboxResponse::Wake { kind: crate::push::WakeKind::Mail });
+    }
 
     #[test]
     fn requests_are_tagged_and_frame() {
