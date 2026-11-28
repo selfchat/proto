@@ -475,9 +475,12 @@ fn hex_color(c: &str) -> bool {
 }
 
 /// Whether a name colour in [`AppMessage::Profile`] is one to use: `#rrggbb`,
-/// or `""` for none. Anything else is ignored, keeping the current colour.
+/// from 0.30 a gradient `gradient:#rrggbb,#rrggbb,<angle 0-359>` (the same
+/// form as a [`Banner`] gradient), or `""` for none. Anything else is
+/// ignored, keeping the current colour, so an app from before gradients
+/// keeps showing the last plain colour it had.
 pub fn name_color(c: &str) -> bool {
-    c.is_empty() || hex_color(c)
+    c.is_empty() || hex_color(c) || matches!(Banner::parse(c), Some(Banner::Gradient { .. }))
 }
 
 impl Banner {
@@ -565,6 +568,16 @@ pub fn decode_frame_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T>
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn a_name_colour_can_be_a_gradient() {
+        assert!(name_color("") && name_color("#c8f542"));
+        assert!(name_color("gradient:#ff6b6b,#7cb8ff,90"));
+        assert!(!name_color("gradient:#ff6b6b,#7cb8ff,360"));
+        assert!(!name_color("gradient:#ff6b6b,90"));
+        assert!(!name_color("color:#ff6b6b"), "a banner's plain colour isn't a name colour");
+        assert!(!name_color("red"));
+    }
     use super::*;
     use crate::identity::{DeviceKey, RecoveryWords};
 
