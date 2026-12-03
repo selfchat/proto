@@ -76,6 +76,15 @@ export type CommunityErrorCode =
  */
 "other"
 
+/**
+ * A file in a message, kept by the community server.
+ */
+export type CommunityFile = { id: string; name: string; mime: string; size: number; 
+/**
+ * A picture's or video's size, when the sender knew it.
+ */
+width?: number | null; height?: number | null }
+
 export type CommunityRequest = 
 /**
  * What this server is. Works before signing in.
@@ -157,8 +166,11 @@ export type CommunityRequest =
 /**
  * Send a message. `nonce` is the app's own id for it, so sending again
  * after a lost answer doesn't post it twice.
+ * `text` may be empty when `files` isn't. `files` are ids from
+ * [`CommunityRequest::Upload`] to the same community; `mentions` are
+ * the identities of members the text mentions.
  */
-{ type: "send"; channel: string; text: string; nonce: string; replyTo?: string | null } | 
+{ type: "send"; channel: string; text: string; nonce: string; replyTo?: string | null; files: string[]; mentions: string[] } | 
 /**
  * Change your own message.
  */
@@ -175,6 +187,25 @@ export type CommunityRequest =
  * "I'm typing in this channel." Live only; send again every few seconds.
  */
 { type: "typing"; channel: string } | 
+/**
+ * Pin (`on`) or unpin a message. Owners and moderators only.
+ */
+{ type: "pin"; message: string; on: boolean } | 
+/**
+ * A channel's pinned messages, newest pin first. Answered with
+ * [`CommunityResponse::Messages`].
+ */
+{ type: "pins"; channel: string } | 
+/**
+ * Upload a file for a message in `channel`: its `size` bytes follow
+ * this frame on the stream. Answered with [`CommunityResponse::Uploaded`].
+ */
+{ type: "upload"; channel: string; name: string; mime: string; size: number; width?: number | null; height?: number | null } | 
+/**
+ * Fetch a file. Answered with [`CommunityResponse::File`], then its
+ * bytes on the stream.
+ */
+{ type: "download"; file: string } | 
 /**
  * Make an invite. `max_uses` and `expires_at` (seconds since the
  * epoch) limit it when given.
@@ -226,7 +257,15 @@ export type CommunityResponse = { type: "info"; server: ServerInfo } |
 /**
  * Signed in as `identity`.
  */
-{ type: "welcome"; identity: string; server: ServerInfo } | { type: "invite"; preview: InvitePreview } | { type: "communities"; communities: CommunitySummary[] } | { type: "community"; community: CommunityState } | { type: "channel"; channel: Channel } | { type: "category"; category: Category } | { type: "messages"; messages: Message[]; more: boolean } | { type: "message"; message: Message } | { type: "invites"; invites: Invite[] } | { type: "createdInvite"; invite: Invite } | 
+{ type: "welcome"; identity: string; server: ServerInfo } | { type: "invite"; preview: InvitePreview } | { type: "communities"; communities: CommunitySummary[] } | { type: "community"; community: CommunityState } | { type: "channel"; channel: Channel } | { type: "category"; category: Category } | { type: "messages"; messages: Message[]; more: boolean } | { type: "message"; message: Message } | 
+/**
+ * A file is uploaded: put its id in a message.
+ */
+{ type: "uploaded"; file: CommunityFile } | 
+/**
+ * A file's bytes follow on the stream.
+ */
+{ type: "file"; file: CommunityFile } | { type: "invites"; invites: Invite[] } | { type: "createdInvite"; invite: Invite } | 
 /**
  * Live events follow on this stream. `latest` is the server's newest
  * event number.
@@ -370,7 +409,11 @@ ts: number;
  */
 sig: string }
 
-export type EventKind = { type: "messageNew"; message: Message } | { type: "messageEdited"; message: Message } | { type: "messageDeleted"; channel: string; message: string } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | { type: "communityUpdated"; summary: CommunitySummary } | { type: "channelCreated"; channel: Channel } | { type: "channelUpdated"; channel: Channel } | { type: "channelDeleted"; channel: string } | { type: "categoryCreated"; category: Category } | { type: "categoryUpdated"; category: Category } | { type: "categoryDeleted"; category: string } | { type: "layoutChanged"; layout: Layout } | { type: "memberJoined"; member: Member } | 
+export type EventKind = { type: "messageNew"; message: Message } | { type: "messageEdited"; message: Message } | { type: "messageDeleted"; channel: string; message: string } | 
+/**
+ * A message was pinned or unpinned: `message` as it is now.
+ */
+{ type: "messagePinned"; message: Message } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | { type: "communityUpdated"; summary: CommunitySummary } | { type: "channelCreated"; channel: Channel } | { type: "channelUpdated"; channel: Channel } | { type: "channelDeleted"; channel: string } | { type: "categoryCreated"; category: Category } | { type: "categoryUpdated"; category: Category } | { type: "categoryDeleted"; category: string } | { type: "layoutChanged"; layout: Layout } | { type: "memberJoined"; member: Member } | 
 /**
  * Left, or was removed or banned.
  */
@@ -589,7 +632,15 @@ nonce: string; replyTo?: string | null;
 /**
  * Milliseconds since the epoch.
  */
-sentAt: number; editedAt?: number | null; reactions?: Reaction[] }
+sentAt: number; editedAt?: number | null; reactions?: Reaction[]; files: CommunityFile[]; 
+/**
+ * Identities of the members it mentions.
+ */
+mentions: string[]; 
+/**
+ * Pinned, by whom and when (milliseconds since the epoch).
+ */
+pinned?: Pinned | null }
 
 export type Mode = 
 /**
@@ -738,6 +789,11 @@ relay?: string | null;
 url?: string | null }
 
 /**
+ * Who pinned a message, and when.
+ */
+export type Pinned = { by: string; at: number }
+
+/**
  * Which push service a device token belongs to.
  */
 export type PushPlatform = 
@@ -772,7 +828,8 @@ export type ServerInfo = { protocol: number;
  */
 version: string; 
 /**
- * What it can do: `"communities"`, `"invites"`, `"live"` so far.
+ * What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
+ * `"files"`, `"pins"` and `"mentions"` so far.
  */
 features?: string[] }
 
