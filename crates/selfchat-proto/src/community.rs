@@ -36,6 +36,15 @@
 //! [`EventKind::VoiceLeft`]). Closing the connection leaves the channel. Like
 //! the channels, voice isn't end-to-end encrypted: the server passes it on.
 //!
+//! **Files.** A picture or file goes up before the message that carries
+//! it: [`CommunityRequest::Upload`] says its name, type and size, and the
+//! file's bytes follow that frame on the same stream, raw. The answer is a
+//! [`CommunityFile`], whose id [`CommunityRequest::Send`] then lists. A
+//! file that isn't in a message within a day is thrown away.
+//! [`CommunityRequest::Download`] is answered with a
+//! [`CommunityResponse::File`] frame, then the file's bytes, raw, on the
+//! same stream. Only members of the file's community can fetch it.
+//!
 //! **Older and newer apps.** Unknown requests are answered with
 //! [`CommunityErrorCode::Unsupported`]; unknown events and fields are
 //! ignored ([`EventKind::Unknown`]). [`ServerInfo::features`] says what a
@@ -67,6 +76,14 @@ pub mod limits {
     pub const REACTION: usize = 32;
     /// People in one voice channel.
     pub const VOICE_CHANNEL: usize = 25;
+    /// Bytes in one file.
+    pub const FILE: u64 = 100 * 1024 * 1024;
+    /// Files in one message.
+    pub const FILES: usize = 10;
+    /// Characters in a file's name.
+    pub const FILE_NAME: usize = 255;
+    /// People mentioned in one message.
+    pub const MENTIONS: usize = 50;
 }
 
 // Links ----------------------------------------------------------------------
@@ -215,6 +232,9 @@ pub enum CommunityRequest {
     },
     /// Send a message. `nonce` is the app's own id for it, so sending again
     /// after a lost answer doesn't post it twice.
+    /// `text` may be empty when `files` isn't. `files` are ids from
+    /// [`CommunityRequest::Upload`] to the same community; `mentions` are
+    /// the identities of members the text mentions.
     #[serde(rename_all = "camelCase")]
     Send {
         channel: String,
@@ -222,6 +242,10 @@ pub enum CommunityRequest {
         nonce: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         reply_to: Option<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        mentions: Vec<String>,
     },
     /// Change your own message.
     Edit { message: String, text: String },
@@ -231,6 +255,26 @@ pub enum CommunityRequest {
     React { message: String, emoji: String, on: bool },
     /// "I'm typing in this channel." Live only; send again every few seconds.
     Typing { channel: String },
+    /// Pin (`on`) or unpin a message. Owners and moderators only.
+    Pin { message: String, on: bool },
+    /// A channel's pinned messages, newest pin first. Answered with
+    /// [`CommunityResponse::Messages`].
+    Pins { channel: String },
+    /// Upload a file for a message in `channel`: its `size` bytes follow
+    /// this frame on the stream. Answered with [`CommunityResponse::Uploaded`].
+    Upload {
+        channel: String,
+        name: String,
+        mime: String,
+        size: u64,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        width: Option<u32>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        height: Option<u32>,
+    },
+    /// Fetch a file. Answered with [`CommunityResponse::File`], then its
+    /// bytes on the stream.
+    Download { file: String },
 
     /// Make an invite. `max_uses` and `expires_at` (seconds since the
     /// epoch) limit it when given.
@@ -291,6 +335,10 @@ pub enum CommunityResponse {
     Category { category: Category },
     Messages { messages: Vec<Message>, more: bool },
     Message { message: Message },
+    /// A file is uploaded: put its id in a message.
+    Uploaded { file: CommunityFile },
+    /// A file's bytes follow on the stream.
+    File { file: CommunityFile },
     Invites { invites: Vec<Invite> },
     CreatedInvite { invite: Invite },
     /// Live events follow on this stream. `latest` is the server's newest
@@ -347,7 +395,8 @@ pub struct ServerInfo {
     pub protocol: u32,
     /// The server program's version.
     pub version: String,
-    /// What it can do: `"communities"`, `"invites"`, `"live"` so far.
+    /// What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
+    /// `"files"`, `"pins"` and `"mentions"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -522,6 +571,39 @@ pub struct Message {
     pub edited_at: Option<i64>,
     #[serde(default)]
     pub reactions: Vec<Reaction>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<CommunityFile>,
+    /// Identities of the members it mentions.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub mentions: Vec<String>,
+    /// Pinned, by whom and when (milliseconds since the epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub pinned: Option<Pinned>,
+}
+
+/// Who pinned a message, and when.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Pinned {
+    pub by: String,
+    pub at: i64,
+}
+
+/// A file in a message, kept by the community server.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityFile {
+    pub id: String,
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    /// A picture's or video's size, when the sender knew it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub width: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub height: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -573,6 +655,8 @@ pub enum EventKind {
     MessageNew { message: Message },
     MessageEdited { message: Message },
     MessageDeleted { channel: String, message: String },
+    /// A message was pinned or unpinned: `message` as it is now.
+    MessagePinned { message: Message },
     Reaction { channel: String, message: String, emoji: String, by: String, on: bool },
     Typing { channel: String, by: String },
     Presence { identity: String, online: bool },
@@ -680,19 +764,39 @@ mod tests {
 
     #[test]
     fn requests_and_responses_frame() {
-        let req = CommunityRequest::Send { channel: "c1".into(), text: "Hi Bob".into(), nonce: "n1".into(), reply_to: None };
+        let req = CommunityRequest::Send { channel: "c1".into(), text: "Hi Bob".into(), nonce: "n1".into(), reply_to: None, files: vec![], mentions: vec![] };
         let frame = encode_frame(&req).unwrap();
         assert_eq!(decode_frame_body::<CommunityRequest>(&frame[4..]).unwrap(), req);
         let json = serde_json::to_value(&req).unwrap();
         assert_eq!(json["type"], "send");
         assert!(json.get("replyTo").is_none());
-        let with_reply = CommunityRequest::Send { channel: "c1".into(), text: "Yes".into(), nonce: "n2".into(), reply_to: Some("m1".into()) };
+        let with_reply = CommunityRequest::Send { channel: "c1".into(), text: "Yes".into(), nonce: "n2".into(), reply_to: Some("m1".into()), files: vec![], mentions: vec![] };
         assert_eq!(serde_json::to_value(&with_reply).unwrap()["replyTo"], "m1");
         let invite = CommunityRequest::CreateInvite { community: "c".into(), max_uses: Some(5), expires_at: Some(9) };
         let json = serde_json::to_value(&invite).unwrap();
         assert_eq!((json["maxUses"].as_u64(), json["expiresAt"].as_i64()), (Some(5), Some(9)));
         let res = CommunityResponse::Error { message: "No.".into(), code: CommunityErrorCode::NotAllowed };
         assert_eq!(serde_json::to_value(&res).unwrap()["code"], "notAllowed");
+    }
+
+    #[test]
+    fn files_pins_and_mentions() {
+        // A send from an older app has no files or mentions.
+        let old: CommunityRequest = serde_json::from_str(r#"{"type":"send","channel":"c","text":"Hi","nonce":"n"}"#).unwrap();
+        assert!(matches!(old, CommunityRequest::Send { ref files, ref mentions, .. } if files.is_empty() && mentions.is_empty()));
+        let send = CommunityRequest::Send { channel: "c".into(), text: String::new(), nonce: "n".into(), reply_to: None, files: vec!["f1".into()], mentions: vec!["bob".into()] };
+        let json = serde_json::to_value(&send).unwrap();
+        assert_eq!((json["files"][0].as_str(), json["mentions"][0].as_str()), (Some("f1"), Some("bob")));
+        let upload = CommunityRequest::Upload { channel: "c".into(), name: "a.png".into(), mime: "image/png".into(), size: 3, width: Some(2), height: None };
+        let json = serde_json::to_value(&upload).unwrap();
+        assert_eq!((json["type"].as_str(), json.get("height")), (Some("upload"), None));
+        // A message from an older server has no files, mentions or pin.
+        let old = r#"{"id":"m","channel":"c","author":"a","text":"Hi","nonce":"n","sentAt":1}"#;
+        let message: Message = serde_json::from_str(old).unwrap();
+        assert!(message.files.is_empty() && message.mentions.is_empty() && message.pinned.is_none());
+        let pinned = Message { pinned: Some(Pinned { by: "a".into(), at: 5 }), ..message };
+        let event = EventKind::MessagePinned { message: pinned };
+        assert_eq!(serde_json::to_value(&event).unwrap()["message"]["pinned"]["at"], 5);
     }
 
     #[test]
