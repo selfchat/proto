@@ -9,9 +9,17 @@ export type BackupInfo = { size: number; updatedAt: number }
  */
 export type BackupList = { backups: BackupInfo[] }
 
-export type Category = { id: string; community: string; name: string }
+export type Category = { id: string; community: string; name: string; overrides?: PermissionOverride[] }
 
-export type Channel = { id: string; community: string; name: string; kind: ChannelKind; topic?: string }
+export type Channel = { id: string; community: string; name: string; kind: ChannelKind; topic?: string; 
+/**
+ * Its category's id, if it's in one.
+ */
+category?: string | null; 
+/**
+ * Follows its category's overrides instead of its own.
+ */
+followsCategory?: boolean; overrides?: PermissionOverride[] }
 
 export type ChannelKind = 
 /**
@@ -261,7 +269,58 @@ export type CommunityRequest =
  * stream stays open; the server sends [`CommunityResponse::Subscribed`]
  * first, then [`LiveEvent`] frames.
  */
-{ type: "subscribe"; after: number }
+{ type: "subscribe"; after: number } | 
+/**
+ * Make a role, just above [`EVERYONE`] (needs
+ * [`Permission::ManageRoles`]). Answered with [`CommunityResponse::Role`].
+ */
+{ type: "createRole"; community: string; name: string; color?: string | null; permissions?: Permission[] } | 
+/**
+ * Change a role below your own; left-out fields stay. `color: ""`
+ * takes the colour away. Answered with [`CommunityResponse::Role`].
+ */
+{ type: "updateRole"; community: string; role: string; name?: string | null; color?: string | null; listed?: boolean | null; permissions?: Permission[] | null } | 
+/**
+ * Delete a role below your own; members lose it.
+ */
+{ type: "deleteRole"; community: string; role: string } | 
+/**
+ * Put the roles in this order, highest first, without [`EVERYONE`]
+ * (always last). Roles at or above your own must keep their places.
+ */
+{ type: "setRoleOrder"; community: string; roles: string[] } | 
+/**
+ * Give someone exactly these roles (besides [`EVERYONE`]). Only roles
+ * below your own can be given or taken.
+ */
+{ type: "setMemberRoles"; community: string; identity: string; roles: string[] } | 
+/**
+ * Set what a role or member may do differently in a channel or
+ * category (`place` is its id). Empty `allow` and `deny` remove the
+ * override. Needs [`Permission::ManageChannels`] there. A channel
+ * given an override stops following its category.
+ */
+{ type: "setOverride"; place: string; who: OverrideTarget; allow?: Permission[]; deny?: Permission[] } | 
+/**
+ * Make a channel follow its category's overrides again (dropping its
+ * own), or keep its own.
+ */
+{ type: "followCategory"; channel: string; on: boolean } | 
+/**
+ * Report a message (`message`) or a person (`identity`) to the
+ * community's moderators.
+ */
+{ type: "report"; community: string; message?: string | null; identity?: string | null; reason?: string } | 
+/**
+ * Open reports, newest first, for people who may
+ * [`Permission::ManageMessages`]. Answered with
+ * [`CommunityResponse::Reports`].
+ */
+{ type: "reports"; community: string } | 
+/**
+ * Mark a report dealt with.
+ */
+{ type: "closeReport"; report: string }
 
 export type CommunityResponse = { type: "info"; server: ServerInfo } | 
 /**
@@ -280,18 +339,50 @@ export type CommunityResponse = { type: "info"; server: ServerInfo } |
  * Live events follow on this stream. `latest` is the server's newest
  * event number.
  */
-{ type: "subscribed"; latest: number } | 
+{ type: "subscribed"; latest: number } | { type: "role"; role: CommunityRole } | { type: "reports"; reports: Report[] } | 
 /**
  * You're in a voice channel: `you` is your own entry, `members` everyone
  * in it (you included).
  */
 { type: "voice"; channel: string; you: VoiceMember; members: VoiceMember[] } | { type: "ok" } | { type: "error"; message: string; code: CommunityErrorCode }
 
+/**
+ * A role in a community.
+ */
+export type CommunityRole = { 
+/**
+ * [`EVERYONE`] for the built-in role, otherwise random.
+ */
+id: string; name: string; 
+/**
+ * One of [`ROLE_COLORS`]: names of people with this role show in it
+ * (the highest role with a colour wins). Each app draws it readable on
+ * its own theme.
+ */
+color?: string | null; 
+/**
+ * Higher is above; [`EVERYONE`] is 0.
+ */
+position: number; 
+/**
+ * Members with it show in their own group in the member list.
+ */
+listed?: boolean; permissions?: Permission[] }
+
 export type CommunityState = { summary: CommunitySummary; channels: Channel[]; categories: Category[]; layout: Layout; members: Member[]; 
 /**
- * Your own role here.
+ * Your own role here, in the old three tiers (see [`Role`]).
  */
 role: Role; 
+/**
+ * The community's roles, highest first, ending with [`EVERYONE`].
+ * Empty from servers without the `"roles"` feature.
+ */
+roles?: CommunityRole[]; 
+/**
+ * The owner's identity.
+ */
+owner?: string; 
 /**
  * The newest event number when this was read: subscribe after it.
  */
@@ -432,6 +523,21 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  * A member changed their name or name colour: `member` as it is now.
  */
 { type: "memberUpdated"; member: Member } | 
+/**
+ * The roles changed (made, changed, deleted or reordered): all of
+ * them as they are now, highest first.
+ */
+{ type: "rolesChanged"; roles: CommunityRole[] } | 
+/**
+ * Someone reported something. Sent only to people who may see
+ * reports.
+ */
+{ type: "reportFiled"; report: Report } | 
+/**
+ * A report was marked dealt with. Sent only to people who may see
+ * reports.
+ */
+{ type: "reportClosed"; report: string } | 
 /**
  * Someone joined a voice channel. Live only.
  */
@@ -641,7 +747,11 @@ name?: string;
 /**
  * The colour of their name, if they chose one.
  */
-nameColor?: string | null }
+nameColor?: string | null; 
+/**
+ * Their roles' ids, besides [`EVERYONE`].
+ */
+roles?: string[] }
 
 export type Message = { id: string; channel: string; 
 /**
@@ -711,6 +821,11 @@ gifs: boolean;
  * ([`crate::mailbox::OwnerCommand::ShareGifs`]).
  */
 gifsForFriends: boolean }
+
+/**
+ * Who an override is for.
+ */
+export type OverrideTarget = { kind: "role"; id: string } | { kind: "member"; identity: string }
 
 /**
  * A change only the mailbox's owner may make. Sent as a [`SignedCommand`].
@@ -812,6 +927,57 @@ relay?: string | null;
 url?: string | null }
 
 /**
+ * Something a role can let people do.
+ */
+export type Permission = 
+/**
+ * See a channel and read its messages.
+ */
+"viewChannel" | "sendMessages" | "attachFiles" | "addReactions" | 
+/**
+ * Mention every member at once.
+ */
+"mentionEveryone" | 
+/**
+ * Delete and pin other people's messages.
+ */
+"manageMessages" | "joinVoice" | "speak" | 
+/**
+ * Turn off someone else's microphone in a voice channel.
+ */
+"muteOthers" | 
+/**
+ * Move someone to another voice channel.
+ */
+"moveOthers" | 
+/**
+ * Add, change, move and delete channels and categories, and their
+ * overrides.
+ */
+"manageChannels" | 
+/**
+ * Make, change and give roles below your own.
+ */
+"manageRoles" | 
+/**
+ * Make invites.
+ */
+"invite" | "removeMembers" | "banMembers" | 
+/**
+ * Everything, everywhere, like the owner (except removing the owner).
+ */
+"manageCommunity" | 
+/**
+ * A permission a newer server knows: never allowed by this copy.
+ */
+"unknown"
+
+/**
+ * What one role or member may do differently in a category or channel.
+ */
+export type PermissionOverride = { who: OverrideTarget; allow?: Permission[]; deny?: Permission[] }
+
+/**
  * Who pinned a message, and when.
  */
 export type Pinned = { by: string; at: number }
@@ -839,6 +1005,32 @@ export type Reaction = { emoji: string;
  */
 by: string[] }
 
+/**
+ * A report of a message or a person, for a community's moderators.
+ */
+export type Report = { id: string; community: string; 
+/**
+ * Who reported, by identity.
+ */
+by: string; 
+/**
+ * The person reported: the message's author, or whoever was reported.
+ */
+identity: string; 
+/**
+ * The message reported, if it was one, and its text when reported (it
+ * may be edited or deleted since).
+ */
+message?: string | null; channel?: string | null; text?: string; 
+/**
+ * What the reporter said, at most [`crate::community::limits::TOPIC`] characters.
+ */
+reason?: string; 
+/**
+ * Seconds since the epoch.
+ */
+at: number }
+
 export type Role = "owner" | "moderator" | "member" | 
 /**
  * Any role a newer server sends.
@@ -852,7 +1044,8 @@ export type ServerInfo = { protocol: number;
 version: string; 
 /**
  * What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
- * `"files"`, `"pins"`, `"mentions"` and `"profiles"` so far.
+ * `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"` and
+ * `"reports"` so far.
  */
 features?: string[] }
 
