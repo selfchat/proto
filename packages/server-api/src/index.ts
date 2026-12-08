@@ -96,6 +96,16 @@ export type CommunityRequest =
  */
 { type: "hello"; cert: DeviceCert } | 
 /**
+ * The name and name colour you show with in every community on this
+ * server: the same ones friends see. Your signed-in connection is what
+ * proves it's you, so nobody can set someone else's. Apps send it
+ * after [`Self::Hello`] and whenever it changes; a name that hasn't
+ * changed changes nothing. Answered with [`CommunityResponse::Ok`];
+ * members see [`EventKind::MemberUpdated`]. Servers without the
+ * `"profiles"` feature answer [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "setProfile"; name: string; nameColor?: string | null } | 
+/**
  * What an invite leads to, before joining: the community's name,
  * picture and member count. Works before signing in.
  */
@@ -419,6 +429,10 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  */
 { type: "memberLeft"; identity: string } | 
 /**
+ * A member changed their name or name colour: `member` as it is now.
+ */
+{ type: "memberUpdated"; member: Member } | 
+/**
  * Someone joined a voice channel. Live only.
  */
 { type: "voiceJoined"; member: VoiceMember } | 
@@ -618,7 +632,16 @@ joinedAt: number;
 /**
  * Connected to the server right now.
  */
-online?: boolean }
+online?: boolean; 
+/**
+ * The name they set with [`CommunityRequest::SetProfile`]; empty until
+ * they do (an older app, or one that hasn't connected since).
+ */
+name?: string; 
+/**
+ * The colour of their name, if they chose one.
+ */
+nameColor?: string | null }
 
 export type Message = { id: string; channel: string; 
 /**
@@ -829,7 +852,7 @@ export type ServerInfo = { protocol: number;
 version: string; 
 /**
  * What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
- * `"files"`, `"pins"` and `"mentions"` so far.
+ * `"files"`, `"pins"`, `"mentions"` and `"profiles"` so far.
  */
 features?: string[] }
 
