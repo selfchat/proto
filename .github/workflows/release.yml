@@ -14,43 +14,23 @@ permissions:
   contents: write
   packages: write
 
-# This job holds a token that writes packages. It runs on GitHub's
-# runners, or the runner the RELEASE_RUNNER variable names. While the
-# repository is private that's the same machine as pull request checks
-# (only collaborators can open pull requests). Once it's public, pull
-# request checks move to GitHub's runners by themselves (ci.yml), so pull
-# request code never runs where releases do.
+# The release runs on GitHub's runners (RELEASE_RUNNER, ubuntu-latest by
+# default). If GitHub can't run it at all (an outage, a billing hold), it
+# runs again on our own runner (RELEASE_FALLBACK_RUNNER). A release that
+# started and then failed isn't run twice.
 jobs:
-  api-types:
-    name: Publish @selfchat/server-api
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
-    env:
-      TAG: ${{ inputs.tag || github.ref_name }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ inputs.tag || github.ref }}
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 26
-          registry-url: https://npm.pkg.github.com
-          scope: "@selfchat"
-      - name: Set the package version from the tag
-        working-directory: packages/server-api
-        run: npm version --no-git-tag-version --allow-same-version "${TAG#v}"
-      - run: npm publish
-        working-directory: packages/server-api
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+  github:
+    uses: ./.github/workflows/release-steps.yml
+    with:
+      runner: ${{ vars.RELEASE_RUNNER || '"ubuntu-latest"' }}
+      tag: ${{ inputs.tag || '' }}
+    secrets: inherit
 
-  release:
-    name: GitHub release
-    if: github.event_name == 'push'
-    runs-on: ${{ fromJSON(vars.RELEASE_RUNNER || '"ubuntu-latest"') }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      # A self-hosted runner may not have gh; GitHub's machines do.
-      - run: command -v gh >/dev/null || (sudo -E apt-get update && sudo -E apt-get install -y gh)
-      - run: gh release create "$GITHUB_REF_NAME" --generate-notes --title "selfchat-proto $GITHUB_REF_NAME"
-        env:
-          GH_TOKEN: ${{ github.token }}
+  fallback:
+    needs: github
+    if: ${{ always() && needs.github.result == 'failure' && needs.github.outputs.started != 'true' }}
+    uses: ./.github/workflows/release-steps.yml
+    with:
+      runner: ${{ vars.RELEASE_FALLBACK_RUNNER || '["self-hosted","ARM64"]' }}
+      tag: ${{ inputs.tag || '' }}
+    secrets: inherit
