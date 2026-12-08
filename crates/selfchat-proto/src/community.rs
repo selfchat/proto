@@ -359,6 +359,7 @@ pub enum CommunityRequest {
     /// takes the colour away. Answered with [`CommunityResponse::Role`].
     #[serde(rename_all = "camelCase")]
     UpdateRole {
+        community: String,
         role: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         name: Option<String>,
@@ -370,7 +371,7 @@ pub enum CommunityRequest {
         permissions: Option<Vec<Permission>>,
     },
     /// Delete a role below your own; members lose it.
-    DeleteRole { role: String },
+    DeleteRole { community: String, role: String },
     /// Put the roles in this order, highest first, without [`EVERYONE`]
     /// (always last). Roles at or above your own must keep their places.
     SetRoleOrder { community: String, roles: Vec<String> },
@@ -805,6 +806,9 @@ pub enum EventKind {
     /// Someone reported something. Sent only to people who may see
     /// reports.
     ReportFiled { report: Report },
+    /// A report was marked dealt with. Sent only to people who may see
+    /// reports.
+    ReportClosed { report: String },
     /// Someone joined a voice channel. Live only.
     VoiceJoined { member: VoiceMember },
     /// Someone in a voice channel turned their microphone or sound off or on.

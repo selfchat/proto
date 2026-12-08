@@ -279,11 +279,11 @@ export type CommunityRequest =
  * Change a role below your own; left-out fields stay. `color: ""`
  * takes the colour away. Answered with [`CommunityResponse::Role`].
  */
-{ type: "updateRole"; role: string; name?: string | null; color?: string | null; listed?: boolean | null; permissions?: Permission[] | null } | 
+{ type: "updateRole"; community: string; role: string; name?: string | null; color?: string | null; listed?: boolean | null; permissions?: Permission[] | null } | 
 /**
  * Delete a role below your own; members lose it.
  */
-{ type: "deleteRole"; role: string } | 
+{ type: "deleteRole"; community: string; role: string } | 
 /**
  * Put the roles in this order, highest first, without [`EVERYONE`]
  * (always last). Roles at or above your own must keep their places.
@@ -533,6 +533,11 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  * reports.
  */
 { type: "reportFiled"; report: Report } | 
+/**
+ * A report was marked dealt with. Sent only to people who may see
+ * reports.
+ */
+{ type: "reportClosed"; report: string } | 
 /**
  * Someone joined a voice channel. Live only.
  */
