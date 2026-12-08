@@ -357,7 +357,8 @@ pub enum CommunityRequest {
     VoiceState { muted: bool, sound_off: bool },
     /// Turn someone's microphone off in voice channels, or let them turn it
     /// on again. Needs [`crate::community_roles::Permission::MuteOthers`] in
-    /// their voice channel. It lasts until they leave voice.
+    /// their voice channel. It stays off if they leave and join again, until
+    /// a moderator turns it on (or the server restarts).
     MuteInVoice { community: String, identity: String, muted: bool },
     /// Move someone to another voice channel. Needs
     /// [`crate::community_roles::Permission::MoveOthers`] in both channels;
