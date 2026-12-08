@@ -19,7 +19,12 @@ category?: string | null;
 /**
  * Follows its category's overrides instead of its own.
  */
-followsCategory?: boolean; overrides?: PermissionOverride[] }
+followsCategory?: boolean; overrides?: PermissionOverride[]; 
+/**
+ * A voice channel's most people at once; none means any number.
+ * People who may move others can join it when it's full.
+ */
+voiceLimit?: number | null }
 
 export type ChannelKind = 
 /**
@@ -153,7 +158,7 @@ export type CommunityRequest =
 /**
  * Rename a channel or change its topic.
  */
-{ type: "updateChannel"; channel: string; name?: string | null; topic?: string | null } | 
+{ type: "updateChannel"; channel: string; name?: string | null; topic?: string | null; voiceLimit?: number | null } | 
 /**
  * Delete a channel and its messages.
  */
@@ -264,6 +269,23 @@ export type CommunityRequest =
  * everyone can see it.
  */
 { type: "voiceState"; muted: boolean; soundOff: boolean } | 
+/**
+ * Turn someone's microphone off in voice channels, or let them turn it
+ * on again. Needs [`crate::community_roles::Permission::MuteOthers`] in
+ * their voice channel. It lasts until they leave voice.
+ */
+{ type: "muteInVoice"; community: string; identity: string; muted: boolean } | 
+/**
+ * Move someone to another voice channel. Needs
+ * [`crate::community_roles::Permission::MoveOthers`] in both channels;
+ * a full channel takes them anyway.
+ */
+{ type: "moveInVoice"; community: string; identity: string; channel: string } | 
+/**
+ * Take someone out of their voice channel. Needs
+ * [`crate::community_roles::Permission::MoveOthers`] there.
+ */
+{ type: "disconnectFromVoice"; community: string; identity: string } | 
 /**
  * Live events, after event number `after` (0 for none missed). The
  * stream stays open; the server sends [`CommunityResponse::Subscribed`]
@@ -540,17 +562,20 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
 { type: "reportClosed"; report: string } | 
 /**
  * Someone joined a voice channel. Live only.
+ * `by` is the moderator who moved them here, if one did. A move keeps
+ * their [`VoiceMember::id`], so their app knows it's still their seat.
  */
-{ type: "voiceJoined"; member: VoiceMember } | 
+{ type: "voiceJoined"; member: VoiceMember; by?: string | null } | 
 /**
- * Someone in a voice channel turned their microphone or sound off or on.
- * Live only.
+ * Someone in a voice channel turned their microphone or sound off or on,
+ * or `by` a moderator turned their microphone off or on. Live only.
  */
-{ type: "voiceUpdated"; member: VoiceMember } | 
+{ type: "voiceUpdated"; member: VoiceMember; by?: string | null } | 
 /**
- * Someone left a voice channel. Live only.
+ * Someone left a voice channel, or `by` a moderator took them out (or
+ * moved them, followed by [`EventKind::VoiceJoined`]). Live only.
  */
-{ type: "voiceLeft"; channel: string; identity: string } | 
+{ type: "voiceLeft"; channel: string; identity: string; by?: string | null } | 
 /**
  * Any event a newer server sends: ignore it.
  */
@@ -1146,7 +1171,13 @@ muted?: boolean;
 /**
  * Their sound is off: they hear nobody.
  */
-soundOff?: boolean }
+soundOff?: boolean; 
+/**
+ * A moderator turned their microphone off
+ * ([`CommunityRequest::MuteInVoice`]): nothing they say is passed on,
+ * and only a moderator can turn it on again.
+ */
+mutedByModerator?: boolean }
 
 /**
  * Where to wake one of your devices.

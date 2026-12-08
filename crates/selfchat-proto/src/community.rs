@@ -27,10 +27,19 @@
 //! **Voice channels.** [`CommunityRequest::JoinVoice`] puts this connection
 //! in a voice channel (and out of any other: one voice channel per person).
 //! Audio then travels as QUIC datagrams on the same connection. The app
-//! sends its voice as [`crate::call::AudioPacket`]s, the same as in a call;
-//! the server sends each one on to everyone else in the channel as a
-//! [`VoiceAudio`], which says whose voice it is by their [`VoiceMember::id`].
-//! Nobody with their sound off is sent anything. Who's in each voice channel
+//! sends its voice as [`VoiceSend`]s, which say how loud each packet is
+//! (or as [`crate::call::AudioPacket`]s, from older apps); the server
+//! sends it on to everyone else in the channel as a [`VoiceAudio`], which
+//! says whose voice it is by their [`VoiceMember::id`]. A voice channel
+//! takes any number of people unless it sets a [`Channel::voice_limit`]:
+//! the server only passes on the [`limits::VOICES_AT_ONCE`] loudest people
+//! talking, so a big channel costs each listener no more than a small one.
+//! Nobody with their sound off is sent anything. People who may
+//! [`crate::community_roles::Permission::MuteOthers`] can turn someone's
+//! microphone off ([`CommunityRequest::MuteInVoice`]), and people who may
+//! [`crate::community_roles::Permission::MoveOthers`] can move them to
+//! another voice channel or take them out of voice
+//! ([`CommunityRequest::MoveInVoice`], [`CommunityRequest::DisconnectFromVoice`]). Who's in each voice channel
 //! is part of [`CommunityState::voice`], and changes arrive as live events
 //! ([`EventKind::VoiceJoined`], [`EventKind::VoiceUpdated`],
 //! [`EventKind::VoiceLeft`]). Closing the connection leaves the channel. Like
@@ -78,8 +87,12 @@ pub mod limits {
     pub const PAGE: u32 = 100;
     /// Characters in a reaction (one emoji, possibly several code points).
     pub const REACTION: usize = 32;
-    /// People in one voice channel.
-    pub const VOICE_CHANNEL: usize = 25;
+    /// The highest [`super::Channel::voice_limit`]. Without a limit, a voice
+    /// channel takes any number of people.
+    pub const VOICE_LIMIT: u32 = 99;
+    /// How many people's voices the server passes on at once: the loudest
+    /// of those talking.
+    pub const VOICES_AT_ONCE: usize = 4;
     /// Bytes in one file.
     pub const FILE: u64 = 100 * 1024 * 1024;
     /// Files in one message.
@@ -232,6 +245,10 @@ pub enum CommunityRequest {
         /// `Some("")` clears the topic.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         topic: Option<String>,
+        /// A voice channel's most people at once, up to
+        /// [`limits::VOICE_LIMIT`]; `Some(0)` removes the limit.
+        #[serde(default, skip_serializing_if = "Option::is_none", rename = "voiceLimit")]
+        voice_limit: Option<u32>,
     },
     /// Delete a channel and its messages.
     DeleteChannel { channel: String },
@@ -338,6 +355,17 @@ pub enum CommunityRequest {
     /// everyone can see it.
     #[serde(rename_all = "camelCase")]
     VoiceState { muted: bool, sound_off: bool },
+    /// Turn someone's microphone off in voice channels, or let them turn it
+    /// on again. Needs [`crate::community_roles::Permission::MuteOthers`] in
+    /// their voice channel. It lasts until they leave voice.
+    MuteInVoice { community: String, identity: String, muted: bool },
+    /// Move someone to another voice channel. Needs
+    /// [`crate::community_roles::Permission::MoveOthers`] in both channels;
+    /// a full channel takes them anyway.
+    MoveInVoice { community: String, identity: String, channel: String },
+    /// Take someone out of their voice channel. Needs
+    /// [`crate::community_roles::Permission::MoveOthers`] there.
+    DisconnectFromVoice { community: String, identity: String },
 
     /// Live events, after event number `after` (0 for none missed). The
     /// stream stays open; the server sends [`CommunityResponse::Subscribed`]
@@ -561,6 +589,11 @@ pub struct VoiceMember {
     /// Their sound is off: they hear nobody.
     #[serde(default)]
     pub sound_off: bool,
+    /// A moderator turned their microphone off
+    /// ([`CommunityRequest::MuteInVoice`]): nothing they say is passed on,
+    /// and only a moderator can turn it on again.
+    #[serde(default)]
+    pub muted_by_moderator: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -591,6 +624,10 @@ pub struct Channel {
     pub follows_category: bool,
     #[serde(default)]
     pub overrides: Vec<PermissionOverride>,
+    /// A voice channel's most people at once; none means any number.
+    /// People who may move others can join it when it's full.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_limit: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -810,12 +847,28 @@ pub enum EventKind {
     /// reports.
     ReportClosed { report: String },
     /// Someone joined a voice channel. Live only.
-    VoiceJoined { member: VoiceMember },
-    /// Someone in a voice channel turned their microphone or sound off or on.
-    /// Live only.
-    VoiceUpdated { member: VoiceMember },
-    /// Someone left a voice channel. Live only.
-    VoiceLeft { channel: String, identity: String },
+    /// `by` is the moderator who moved them here, if one did. A move keeps
+    /// their [`VoiceMember::id`], so their app knows it's still their seat.
+    VoiceJoined {
+        member: VoiceMember,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// Someone in a voice channel turned their microphone or sound off or on,
+    /// or `by` a moderator turned their microphone off or on. Live only.
+    VoiceUpdated {
+        member: VoiceMember,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
+    /// Someone left a voice channel, or `by` a moderator took them out (or
+    /// moved them, followed by [`EventKind::VoiceJoined`]). Live only.
+    VoiceLeft {
+        channel: String,
+        identity: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        by: Option<String>,
+    },
     /// Any event a newer server sends: ignore it.
     #[serde(other)]
     Unknown,
@@ -865,6 +918,63 @@ impl<'a> VoiceAudio<'a> {
     /// Someone's [`crate::call::AudioPacket`], to send on as theirs.
     pub fn forward(from: u32, packet: &crate::call::AudioPacket<'_>) -> Vec<u8> {
         VoiceAudio { from, seq: packet.seq, opus: packet.opus }.encode()
+    }
+}
+
+/// The kind byte that starts a [`VoiceSend`].
+const VOICE_SEND: u8 = 17;
+
+/// Silence, as a [`VoiceSend::level`].
+pub const SILENT: u8 = 127;
+
+/// One datagram of your voice, sent to the community server: a kind byte
+/// (17), a 4-byte big-endian sequence number, how loud it is (one byte),
+/// then the Opus payload. The server uses the loudness to choose whose
+/// voices to pass on, without decoding them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VoiceSend<'a> {
+    pub seq: u32,
+    /// How loud this packet is, in decibels below full scale: 0 is the
+    /// loudest, [`SILENT`] (127) silence.
+    pub level: u8,
+    pub opus: &'a [u8],
+}
+
+impl<'a> VoiceSend<'a> {
+    pub fn encode(&self) -> Vec<u8> {
+        let mut out = Vec::with_capacity(6 + self.opus.len());
+        out.push(VOICE_SEND);
+        out.extend_from_slice(&self.seq.to_be_bytes());
+        out.push(self.level.min(SILENT));
+        out.extend_from_slice(self.opus);
+        out
+    }
+
+    /// `None` for a datagram of another kind, or one that's too short or
+    /// too long.
+    pub fn decode(datagram: &'a [u8]) -> Option<Self> {
+        let (&kind, rest) = datagram.split_first()?;
+        if kind != VOICE_SEND || rest.len() < 5 || rest.len() - 5 > crate::call::MAX_PAYLOAD {
+            return None;
+        }
+        Some(Self {
+            seq: u32::from_be_bytes(rest[..4].try_into().ok()?),
+            level: rest[4].min(SILENT),
+            opus: &rest[5..],
+        })
+    }
+
+    /// A level from a loudness in decibels below full scale (0 or less).
+    pub fn level_of(db: f32) -> u8 {
+        if db.is_nan() {
+            return SILENT;
+        }
+        (-db).round().clamp(0.0, SILENT as f32) as u8
+    }
+
+    /// The datagram to send on to listeners, as the speaker numbered `from`.
+    pub fn forward(&self, from: u32) -> Vec<u8> {
+        VoiceAudio { from, seq: self.seq, opus: self.opus }.encode()
     }
 }
 
@@ -976,6 +1086,34 @@ mod tests {
         assert_eq!(VoiceAudio::decode(&[16, 0, 0, 0, 1]), None, "too short");
         let too_long = VoiceAudio { from: 1, seq: 1, opus: &[0; crate::call::MAX_PAYLOAD + 1] }.encode();
         assert_eq!(VoiceAudio::decode(&too_long), None);
+    }
+
+    #[test]
+    fn voice_send_carries_its_loudness() {
+        let opus = [5u8; 40];
+        let sent = VoiceSend { seq: 9, level: 30, opus: &opus }.encode();
+        let back = VoiceSend::decode(&sent).unwrap();
+        assert_eq!(back, VoiceSend { seq: 9, level: 30, opus: &opus });
+        assert_eq!(VoiceAudio::decode(&back.forward(4)), Some(VoiceAudio { from: 4, seq: 9, opus: &opus }));
+        assert_eq!(crate::call::AudioPacket::decode(&sent), None, "never taken for a call's audio");
+        assert_eq!(VoiceAudio::decode(&sent), None);
+        assert_eq!(VoiceSend::decode(&[17, 0, 0, 0, 1]), None, "too short");
+        assert_eq!(VoiceSend::level_of(-12.4), 12);
+        assert_eq!(VoiceSend::level_of(3.0), 0);
+        assert_eq!(VoiceSend::level_of(-400.0), SILENT);
+        assert_eq!(VoiceSend::level_of(f32::NAN), SILENT);
+    }
+
+    #[test]
+    fn voice_moderation_reads_from_older_shapes() {
+        let left: EventKind = serde_json::from_str(r#"{"type":"voiceLeft","channel":"v","identity":"a"}"#).unwrap();
+        assert_eq!(left, EventKind::VoiceLeft { channel: "v".into(), identity: "a".into(), by: None });
+        let member: VoiceMember = serde_json::from_str(r#"{"channel":"v","identity":"a","id":1}"#).unwrap();
+        assert!(!member.muted_by_moderator);
+        let channel: Channel = serde_json::from_str(r#"{"id":"c","community":"x","name":"Hangout","kind":"voice"}"#).unwrap();
+        assert_eq!(channel.voice_limit, None);
+        let update: CommunityRequest = serde_json::from_str(r#"{"type":"updateChannel","channel":"c","voiceLimit":0}"#).unwrap();
+        assert_eq!(update, CommunityRequest::UpdateChannel { channel: "c".into(), name: None, topic: None, voice_limit: Some(0) });
     }
 
     #[test]
