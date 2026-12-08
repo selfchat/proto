@@ -59,6 +59,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::identity::{DeviceCert, IdentityId};
 
+pub use crate::community_roles::{
+    permissions, rank, role_color, CommunityRole, OverrideTarget, Permission, PermissionOverride, Place, Report, Who, EVERYONE,
+};
+
 /// ALPN for apps talking to a community server, version 1.
 pub const ALPN: &[u8] = b"selfchat/community/1";
 
@@ -86,6 +90,8 @@ pub mod limits {
     pub const MENTIONS: usize = 50;
     /// Characters in a member's name.
     pub const MEMBER_NAME: usize = 64;
+    /// Roles in one community, besides everyone.
+    pub const ROLES: usize = 100;
 }
 
 // Links ----------------------------------------------------------------------
@@ -337,6 +343,74 @@ pub enum CommunityRequest {
     /// stream stays open; the server sends [`CommunityResponse::Subscribed`]
     /// first, then [`LiveEvent`] frames.
     Subscribe { after: u64 },
+
+    /// Make a role, just above [`EVERYONE`] (needs
+    /// [`Permission::ManageRoles`]). Answered with [`CommunityResponse::Role`].
+    #[serde(rename_all = "camelCase")]
+    CreateRole {
+        community: String,
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default)]
+        permissions: Vec<Permission>,
+    },
+    /// Change a role below your own; left-out fields stay. `color: ""`
+    /// takes the colour away. Answered with [`CommunityResponse::Role`].
+    #[serde(rename_all = "camelCase")]
+    UpdateRole {
+        role: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        color: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        listed: Option<bool>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        permissions: Option<Vec<Permission>>,
+    },
+    /// Delete a role below your own; members lose it.
+    DeleteRole { role: String },
+    /// Put the roles in this order, highest first, without [`EVERYONE`]
+    /// (always last). Roles at or above your own must keep their places.
+    SetRoleOrder { community: String, roles: Vec<String> },
+    /// Give someone exactly these roles (besides [`EVERYONE`]). Only roles
+    /// below your own can be given or taken.
+    SetMemberRoles { community: String, identity: String, roles: Vec<String> },
+    /// Set what a role or member may do differently in a channel or
+    /// category (`place` is its id). Empty `allow` and `deny` remove the
+    /// override. Needs [`Permission::ManageChannels`] there. A channel
+    /// given an override stops following its category.
+    SetOverride {
+        place: String,
+        who: OverrideTarget,
+        #[serde(default)]
+        allow: Vec<Permission>,
+        #[serde(default)]
+        deny: Vec<Permission>,
+    },
+    /// Make a channel follow its category's overrides again (dropping its
+    /// own), or keep its own.
+    #[serde(rename_all = "camelCase")]
+    FollowCategory { channel: String, on: bool },
+
+    /// Report a message (`message`) or a person (`identity`) to the
+    /// community's moderators.
+    Report {
+        community: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        message: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        identity: Option<String>,
+        #[serde(default)]
+        reason: String,
+    },
+    /// Open reports, newest first, for people who may
+    /// [`Permission::ManageMessages`]. Answered with
+    /// [`CommunityResponse::Reports`].
+    Reports { community: String },
+    /// Mark a report dealt with.
+    CloseReport { report: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -362,6 +436,8 @@ pub enum CommunityResponse {
     /// Live events follow on this stream. `latest` is the server's newest
     /// event number.
     Subscribed { latest: u64 },
+    Role { role: CommunityRole },
+    Reports { reports: Vec<Report> },
     /// You're in a voice channel: `you` is your own entry, `members` everyone
     /// in it (you included).
     Voice { channel: String, you: VoiceMember, members: Vec<VoiceMember> },
@@ -414,7 +490,8 @@ pub struct ServerInfo {
     /// The server program's version.
     pub version: String,
     /// What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
-    /// `"files"`, `"pins"`, `"mentions"` and `"profiles"` so far.
+    /// `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"` and
+    /// `"reports"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -450,8 +527,15 @@ pub struct CommunityState {
     pub categories: Vec<Category>,
     pub layout: Layout,
     pub members: Vec<Member>,
-    /// Your own role here.
+    /// Your own role here, in the old three tiers (see [`Role`]).
     pub role: Role,
+    /// The community's roles, highest first, ending with [`EVERYONE`].
+    /// Empty from servers without the `"roles"` feature.
+    #[serde(default)]
+    pub roles: Vec<CommunityRole>,
+    /// The owner's identity.
+    #[serde(default)]
+    pub owner: String,
     /// The newest event number when this was read: subscribe after it.
     pub latest: u64,
     /// Who's in the community's voice channels right now.
@@ -498,6 +582,18 @@ pub struct Channel {
     pub kind: ChannelKind,
     #[serde(default)]
     pub topic: String,
+    /// Its category's id, if it's in one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub category: Option<String>,
+    /// Follows its category's overrides instead of its own.
+    #[serde(default = "yes")]
+    pub follows_category: bool,
+    #[serde(default)]
+    pub overrides: Vec<PermissionOverride>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -507,6 +603,8 @@ pub struct Category {
     pub id: String,
     pub community: String,
     pub name: String,
+    #[serde(default)]
+    pub overrides: Vec<PermissionOverride>,
 }
 
 /// The order of a community's channel list: channels above every
@@ -575,6 +673,9 @@ pub struct Member {
     /// The colour of their name, if they chose one.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub name_color: Option<String>,
+    /// Their roles' ids, besides [`EVERYONE`].
+    #[serde(default)]
+    pub roles: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -698,6 +799,12 @@ pub enum EventKind {
     MemberLeft { identity: String },
     /// A member changed their name or name colour: `member` as it is now.
     MemberUpdated { member: Member },
+    /// The roles changed (made, changed, deleted or reordered): all of
+    /// them as they are now, highest first.
+    RolesChanged { roles: Vec<CommunityRole> },
+    /// Someone reported something. Sent only to people who may see
+    /// reports.
+    ReportFiled { report: Report },
     /// Someone joined a voice channel. Live only.
     VoiceJoined { member: VoiceMember },
     /// Someone in a voice channel turned their microphone or sound off or on.

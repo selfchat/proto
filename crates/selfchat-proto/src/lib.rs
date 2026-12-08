@@ -25,6 +25,7 @@ pub mod auth;
 pub mod call;
 pub mod code;
 pub mod community;
+pub mod community_roles;
 pub mod dm;
 pub mod envelope;
 pub mod error;
