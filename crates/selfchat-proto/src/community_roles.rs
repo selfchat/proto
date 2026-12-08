@@ -27,6 +27,9 @@ use serde::{Deserialize, Serialize};
 /// The role every member has.
 pub const EVERYONE: &str = "everyone";
 
+/// The colours a role can have, by name.
+pub const ROLE_COLORS: &[&str] = &["volt", "aqua", "sky", "lilac", "rose", "amber"];
+
 /// Something a role can let people do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[cfg_attr(feature = "specta", derive(specta::Type))]
@@ -135,8 +138,9 @@ pub struct CommunityRole {
     /// [`EVERYONE`] for the built-in role, otherwise random.
     pub id: String,
     pub name: String,
-    /// `#rrggbb`: names of people with this role show in it (the highest
-    /// role with a colour wins).
+    /// One of [`ROLE_COLORS`]: names of people with this role show in it
+    /// (the highest role with a colour wins). Each app draws it readable on
+    /// its own theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub color: Option<String>,
     /// Higher is above; [`EVERYONE`] is 0.
@@ -419,11 +423,11 @@ mod tests {
     #[test]
     fn rank_and_colour_come_from_the_highest_role() {
         let mut roles = roles();
-        roles[1].color = Some("#7cb8ff".into());
-        roles[2].color = Some("#ff6b6b".into());
+        roles[1].color = Some("sky".into());
+        roles[2].color = Some("rose".into());
         let both = vec!["helpers".to_string(), "mods".to_string()];
         assert_eq!(rank(who("bob", &both), &roles), 2);
-        assert_eq!(role_color(&both, &roles), Some("#7cb8ff"));
+        assert_eq!(role_color(&both, &roles), Some("sky"));
         let none: Vec<String> = vec![];
         assert_eq!(rank(who("alice", &none), &roles), 0);
         assert_eq!(rank(Who { identity: "c", owner: true, roles: &none }, &roles), u32::MAX);

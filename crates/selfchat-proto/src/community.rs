@@ -60,7 +60,7 @@ use serde::{Deserialize, Serialize};
 use crate::identity::{DeviceCert, IdentityId};
 
 pub use crate::community_roles::{
-    permissions, rank, role_color, CommunityRole, OverrideTarget, Permission, PermissionOverride, Place, Report, Who, EVERYONE,
+    permissions, rank, role_color, CommunityRole, OverrideTarget, Permission, PermissionOverride, Place, Report, Who, EVERYONE, ROLE_COLORS,
 };
 
 /// ALPN for apps talking to a community server, version 1.

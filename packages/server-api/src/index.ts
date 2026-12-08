@@ -355,8 +355,9 @@ export type CommunityRole = {
  */
 id: string; name: string; 
 /**
- * `#rrggbb`: names of people with this role show in it (the highest
- * role with a colour wins).
+ * One of [`ROLE_COLORS`]: names of people with this role show in it
+ * (the highest role with a colour wins). Each app draws it readable on
+ * its own theme.
  */
 color?: string | null; 
 /**
