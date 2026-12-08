@@ -84,6 +84,8 @@ pub mod limits {
     pub const FILE_NAME: usize = 255;
     /// People mentioned in one message.
     pub const MENTIONS: usize = 50;
+    /// Characters in a member's name.
+    pub const MEMBER_NAME: usize = 64;
 }
 
 // Links ----------------------------------------------------------------------
@@ -165,6 +167,22 @@ pub enum CommunityRequest {
     /// Sign in: the device certificate of the device that connected.
     /// Answered with [`CommunityResponse::Welcome`].
     Hello { cert: DeviceCert },
+    /// The name and name colour you show with in every community on this
+    /// server: the same ones friends see. Your signed-in connection is what
+    /// proves it's you, so nobody can set someone else's. Apps send it
+    /// after [`Self::Hello`] and whenever it changes; a name that hasn't
+    /// changed changes nothing. Answered with [`CommunityResponse::Ok`];
+    /// members see [`EventKind::MemberUpdated`]. Servers without the
+    /// `"profiles"` feature answer [`CommunityErrorCode::Unsupported`].
+    #[serde(rename_all = "camelCase")]
+    SetProfile {
+        /// At most [`limits::MEMBER_NAME`] characters, trimmed; `""` for none.
+        name: String,
+        /// `#rrggbb` or a gradient (see [`crate::dm::name_color`]); left out
+        /// or `""` for the usual text colour.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name_color: Option<String>,
+    },
     /// What an invite leads to, before joining: the community's name,
     /// picture and member count. Works before signing in.
     PreviewInvite { code: String },
@@ -396,7 +414,7 @@ pub struct ServerInfo {
     /// The server program's version.
     pub version: String,
     /// What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
-    /// `"files"`, `"pins"` and `"mentions"` so far.
+    /// `"files"`, `"pins"`, `"mentions"` and `"profiles"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -550,6 +568,13 @@ pub struct Member {
     /// Connected to the server right now.
     #[serde(default)]
     pub online: bool,
+    /// The name they set with [`CommunityRequest::SetProfile`]; empty until
+    /// they do (an older app, or one that hasn't connected since).
+    #[serde(default)]
+    pub name: String,
+    /// The colour of their name, if they chose one.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub name_color: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -671,6 +696,8 @@ pub enum EventKind {
     MemberJoined { member: Member },
     /// Left, or was removed or banned.
     MemberLeft { identity: String },
+    /// A member changed their name or name colour: `member` as it is now.
+    MemberUpdated { member: Member },
     /// Someone joined a voice channel. Live only.
     VoiceJoined { member: VoiceMember },
     /// Someone in a voice channel turned their microphone or sound off or on.
@@ -797,6 +824,22 @@ mod tests {
         let pinned = Message { pinned: Some(Pinned { by: "a".into(), at: 5 }), ..message };
         let event = EventKind::MessagePinned { message: pinned };
         assert_eq!(serde_json::to_value(&event).unwrap()["message"]["pinned"]["at"], 5);
+    }
+
+    #[test]
+    fn members_from_older_servers_have_no_name() {
+        let old = r#"{"identity":"abc","role":"member","joinedAt":1}"#;
+        let member: Member = serde_json::from_str(old).unwrap();
+        assert_eq!(member.name, "");
+        assert_eq!(member.name_color, None);
+    }
+
+    #[test]
+    fn a_profile_says_name_and_colour() {
+        let req = CommunityRequest::SetProfile { name: "Alice".into(), name_color: Some("#c8f542".into()) };
+        let json = serde_json::to_string(&req).unwrap();
+        assert_eq!(json, r##"{"type":"setProfile","name":"Alice","nameColor":"#c8f542"}"##);
+        assert_eq!(serde_json::from_str::<CommunityRequest>(&json).unwrap(), req);
     }
 
     #[test]
