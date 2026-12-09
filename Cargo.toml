@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "0.35.0"
+version = "0.36.0"
 edition = "2021"
 rust-version = "1.94"
 license = "AGPL-3.0-or-later"
@@ -11,7 +11,7 @@ license = "AGPL-3.0-or-later"
 [workspace.dependencies]
 base64 = "0.22"
 blake3 = "1"
-ed25519-dalek = { version = "2", features = ["rand_core"] }
+ed25519-dalek = "3"
 hex = "0.4"
 rand = "0.8"
 serde = { version = "1", features = ["derive"] }
