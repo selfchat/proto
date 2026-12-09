@@ -155,8 +155,10 @@ pub struct DeviceKey {
 
 impl DeviceKey {
     pub fn generate() -> Self {
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        OsRng.fill_bytes(bytes.as_mut());
         Self {
-            key: SigningKey::generate(&mut OsRng),
+            key: SigningKey::from_bytes(&bytes),
         }
     }
 

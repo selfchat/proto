@@ -165,12 +165,19 @@ fn gf_div(a: u8, b: u8) -> u8 {
     gf_mul(a, inv)
 }
 
+/// A fresh x25519 secret from the operating system's random source.
+fn random_secret() -> StaticSecret {
+    let mut bytes = Zeroizing::new([0u8; 32]);
+    OsRng.fill_bytes(bytes.as_mut());
+    StaticSecret::from(*bytes)
+}
+
 /// A new device's one-time key for receiving shares. Never stored.
 pub struct HelpKey(StaticSecret);
 
 impl HelpKey {
     pub fn generate() -> Self {
-        Self(StaticSecret::random_from_rng(OsRng))
+        Self(random_secret())
     }
 
     pub fn public(&self) -> [u8; 32] {
@@ -208,7 +215,7 @@ fn seal_key(shared: &[u8; 32], sender: &[u8; 32], recipient: &[u8; 32]) -> Zeroi
 /// then XChaCha20-Poly1305. Output: `sender public (32) || nonce (24) ||
 /// ciphertext`.
 pub fn seal_to(recipient: &[u8; 32], plaintext: &[u8]) -> Result<Vec<u8>> {
-    let mine = StaticSecret::random_from_rng(OsRng);
+    let mine = random_secret();
     let sender = PublicKey::from(&mine).to_bytes();
     let shared = mine.diffie_hellman(&PublicKey::from(*recipient));
     let key = seal_key(shared.as_bytes(), &sender, recipient);
