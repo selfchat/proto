@@ -59,6 +59,8 @@ pub enum Permission {
     Invite,
     RemoveMembers,
     BanMembers,
+    /// Add, rename and remove the community's own emoji.
+    ManageEmoji,
     /// Everything, everywhere, like the owner (except removing the owner).
     ManageCommunity,
     /// A permission a newer server knows: never allowed by this copy.
@@ -84,6 +86,7 @@ impl Permission {
         Permission::Invite,
         Permission::RemoveMembers,
         Permission::BanMembers,
+        Permission::ManageEmoji,
         Permission::ManageCommunity,
     ];
 

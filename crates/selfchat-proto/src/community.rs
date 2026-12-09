@@ -54,6 +54,16 @@
 //! [`CommunityResponse::File`] frame, then the file's bytes, raw, on the
 //! same stream. Only members of the file's community can fetch it.
 //!
+//! **Search.** [`CommunityRequest::Search`] looks through the messages
+//! of the channels you can see (or one of them) with the same filters a
+//! chat's search has, a page at a time, newest first.
+//!
+//! **Emoji.** A community can have emoji of its own: a small picture and a
+//! short name, written `:name:` in messages and reactions. They're part of
+//! [`CommunityState::emoji`]; [`CommunityRequest::AddEmoji`] uploads one
+//! like a file, and [`EventKind::EmojiChanged`] says the list changed.
+//! Their pictures come with [`CommunityRequest::Download`], for any member.
+//!
 //! **Older and newer apps.** Unknown requests are answered with
 //! [`CommunityErrorCode::Unsupported`]; unknown events and fields are
 //! ignored ([`EventKind::Unknown`]). [`ServerInfo::features`] says what a
@@ -103,6 +113,14 @@ pub mod limits {
     pub const MENTIONS: usize = 50;
     /// Characters in a member's name.
     pub const MEMBER_NAME: usize = 64;
+    /// Characters in a search's words.
+    pub const SEARCH: usize = 200;
+    /// A community's own emoji.
+    pub const EMOJI: usize = 100;
+    /// Bytes in an emoji's picture.
+    pub const EMOJI_FILE: u64 = 256 * 1024;
+    /// Characters in an emoji's name (see [`super::valid_emoji_name`]).
+    pub const EMOJI_NAME: std::ops::RangeInclusive<usize> = 2..=32;
     /// Roles in one community, besides everyone.
     pub const ROLES: usize = 100;
 }
@@ -441,6 +459,95 @@ pub enum CommunityRequest {
     Reports { community: String },
     /// Mark a report dealt with.
     CloseReport { report: String },
+
+    /// Search the messages of `community`'s channels you can see, newest
+    /// first. Answered with [`CommunityResponse::Messages`], whose `more`
+    /// says an older page has matches. Servers without the `"search"`
+    /// feature answer [`CommunityErrorCode::Unsupported`].
+    Search { community: String, query: SearchQuery },
+
+    /// Add an emoji of the community's own: the picture's `size` bytes
+    /// (PNG, GIF or WebP, at most [`limits::EMOJI_FILE`]) follow this
+    /// frame, as with [`Self::Upload`]. `name` must pass
+    /// [`valid_emoji_name`] and not be taken. Needs
+    /// [`Permission::ManageEmoji`]. Answered with
+    /// [`CommunityResponse::Emoji`]; members see [`EventKind::EmojiChanged`].
+    /// Servers without the `"emoji"` feature answer
+    /// [`CommunityErrorCode::Unsupported`].
+    AddEmoji { community: String, name: String, mime: String, size: u64 },
+    /// Give one of the community's emoji another name. Answered with
+    /// [`CommunityResponse::Emoji`].
+    RenameEmoji { emoji: String, name: String },
+    /// Remove one of the community's emoji. Messages keep its `:name:` as text.
+    RemoveEmoji { emoji: String },
+}
+
+/// What [`CommunityRequest::Search`] looks for: words, filters, or both.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct SearchQuery {
+    /// Words every result has, in any order, ignoring case. May be empty
+    /// when a filter is given. At most [`limits::SEARCH`] characters.
+    #[serde(default)]
+    pub words: String,
+    /// Only in this channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub channel: Option<String>,
+    /// Only sent by this identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// Only messages that mention this identity.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mentions: Option<String>,
+    /// Only messages with this kind of content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub has: Option<SearchHas>,
+    /// Only sent before this time (milliseconds since the epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
+    /// Only sent at or after this time (milliseconds since the epoch).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
+    /// The next page: results older than this message (the last of the
+    /// page before).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub older_than: Option<String>,
+    /// Results in one page, at most [`limits::PAGE`].
+    pub limit: u32,
+}
+
+/// A kind of content a search can ask for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum SearchHas {
+    /// Any file.
+    File,
+    /// A picture.
+    Image,
+    Video,
+    /// A web link in its text.
+    Link,
+}
+
+/// One of a community's own emoji.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct CommunityEmoji {
+    pub id: String,
+    /// Written `:name:` in messages and reactions.
+    pub name: String,
+    /// Its picture: a file id for [`CommunityRequest::Download`].
+    pub file: String,
+    pub mime: String,
+}
+
+/// Whether `name` can name a community's emoji: lowercase letters, digits
+/// and `_`, [`limits::EMOJI_NAME`] characters long.
+pub fn valid_emoji_name(name: &str) -> bool {
+    limits::EMOJI_NAME.contains(&name.len()) && name.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -468,6 +575,7 @@ pub enum CommunityResponse {
     Subscribed { latest: u64 },
     Role { role: CommunityRole },
     Reports { reports: Vec<Report> },
+    Emoji { emoji: CommunityEmoji },
     /// You're in a voice channel: `you` is your own entry, `members` everyone
     /// in it (you included).
     Voice { channel: String, you: VoiceMember, members: Vec<VoiceMember> },
@@ -520,8 +628,8 @@ pub struct ServerInfo {
     /// The server program's version.
     pub version: String,
     /// What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
-    /// `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"` and
-    /// `"reports"` so far.
+    /// `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
+    /// `"reports"`, `"search"` and `"emoji"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -571,6 +679,10 @@ pub struct CommunityState {
     /// Who's in the community's voice channels right now.
     #[serde(default)]
     pub voice: Vec<VoiceMember>,
+    /// The community's own emoji, by name. Empty from servers without the
+    /// `"emoji"` feature.
+    #[serde(default)]
+    pub emoji: Vec<CommunityEmoji>,
 }
 
 /// Someone in a voice channel.
@@ -870,6 +982,8 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
+    /// The community's own emoji changed: here's the whole list.
+    EmojiChanged { emoji: Vec<CommunityEmoji> },
     /// Any event a newer server sends: ignore it.
     #[serde(other)]
     Unknown,
@@ -1142,5 +1256,37 @@ mod tests {
         assert!(!layout.is_arrangement_of(&["a", "b", "c"], &[]), "an extra category");
         let twice = Layout { loose: vec!["a".into(), "a".into()], categories: vec![] };
         assert!(!twice.is_arrangement_of(&["a"], &[]), "a duplicate");
+    }
+    #[test]
+    fn emoji_names() {
+        assert!(valid_emoji_name("party_parrot"));
+        assert!(valid_emoji_name("a1"));
+        assert!(!valid_emoji_name("a"), "too short");
+        assert!(!valid_emoji_name("Party"), "capitals");
+        assert!(!valid_emoji_name("two words"));
+        assert!(!valid_emoji_name(":fire:"));
+        assert!(!valid_emoji_name(&"a".repeat(33)), "too long");
+    }
+
+    #[test]
+    fn a_search_reads_back_and_leaves_out_what_it_doesnt_use() {
+        let req = CommunityRequest::Search {
+            community: "c".into(),
+            query: SearchQuery { words: "trip".into(), has: Some(SearchHas::Image), limit: 50, ..Default::default() },
+        };
+        let json = serde_json::to_string(&req).unwrap();
+        assert_eq!(json, r#"{"type":"search","community":"c","query":{"words":"trip","has":"image","limit":50}}"#);
+        assert_eq!(serde_json::from_str::<CommunityRequest>(&json).unwrap(), req);
+    }
+
+    #[test]
+    fn a_community_from_an_older_server_has_no_emoji() {
+        let state = serde_json::json!({
+            "summary": { "id": "c", "name": "Book club", "members": 1 },
+            "channels": [], "categories": [], "layout": { "loose": [], "categories": [] },
+            "members": [], "role": "member", "latest": 0
+        });
+        let state: CommunityState = serde_json::from_value(state).unwrap();
+        assert!(state.emoji.is_empty());
     }
 }
