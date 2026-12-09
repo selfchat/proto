@@ -37,6 +37,19 @@ export type ChannelKind =
 "voice"
 
 /**
+ * One of a community's own emoji.
+ */
+export type CommunityEmoji = { id: string; 
+/**
+ * Written `:name:` in messages and reactions.
+ */
+name: string; 
+/**
+ * Its picture: a file id for [`CommunityRequest::Download`].
+ */
+file: string; mime: string }
+
+/**
  * Why a request failed, for apps to act on. The message is plain words.
  */
 export type CommunityErrorCode = 
@@ -343,7 +356,34 @@ export type CommunityRequest =
 /**
  * Mark a report dealt with.
  */
-{ type: "closeReport"; report: string }
+{ type: "closeReport"; report: string } | 
+/**
+ * Search the messages of `community`'s channels you can see, newest
+ * first. Answered with [`CommunityResponse::Messages`], whose `more`
+ * says an older page has matches. Servers without the `"search"`
+ * feature answer [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "search"; community: string; query: SearchQuery } | 
+/**
+ * Add an emoji of the community's own: the picture's `size` bytes
+ * (PNG, GIF or WebP, at most [`limits::EMOJI_FILE`]) follow this
+ * frame, as with [`Self::Upload`]. `name` must pass
+ * [`valid_emoji_name`] and not be taken. Needs
+ * [`Permission::ManageEmoji`]. Answered with
+ * [`CommunityResponse::Emoji`]; members see [`EventKind::EmojiChanged`].
+ * Servers without the `"emoji"` feature answer
+ * [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "addEmoji"; community: string; name: string; mime: string; size: number } | 
+/**
+ * Give one of the community's emoji another name. Answered with
+ * [`CommunityResponse::Emoji`].
+ */
+{ type: "renameEmoji"; emoji: string; name: string } | 
+/**
+ * Remove one of the community's emoji. Messages keep its `:name:` as text.
+ */
+{ type: "removeEmoji"; emoji: string }
 
 export type CommunityResponse = { type: "info"; server: ServerInfo } | 
 /**
@@ -362,7 +402,7 @@ export type CommunityResponse = { type: "info"; server: ServerInfo } |
  * Live events follow on this stream. `latest` is the server's newest
  * event number.
  */
-{ type: "subscribed"; latest: number } | { type: "role"; role: CommunityRole } | { type: "reports"; reports: Report[] } | 
+{ type: "subscribed"; latest: number } | { type: "role"; role: CommunityRole } | { type: "reports"; reports: Report[] } | { type: "emoji"; emoji: CommunityEmoji } | 
 /**
  * You're in a voice channel: `you` is your own entry, `members` everyone
  * in it (you included).
@@ -413,7 +453,12 @@ latest: number;
 /**
  * Who's in the community's voice channels right now.
  */
-voice?: VoiceMember[] }
+voice?: VoiceMember[]; 
+/**
+ * The community's own emoji, by name. Empty from servers without the
+ * `"emoji"` feature.
+ */
+emoji?: CommunityEmoji[] }
 
 export type CommunitySummary = { 
 /**
@@ -577,6 +622,10 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  * moved them, followed by [`EventKind::VoiceJoined`]). Live only.
  */
 { type: "voiceLeft"; channel: string; identity: string; by?: string | null } | 
+/**
+ * The community's own emoji changed: here's the whole list.
+ */
+{ type: "emojiChanged"; emoji: CommunityEmoji[] } | 
 /**
  * Any event a newer server sends: ignore it.
  */
@@ -990,6 +1039,10 @@ export type Permission =
  */
 "invite" | "removeMembers" | "banMembers" | 
 /**
+ * Add, rename and remove the community's own emoji.
+ */
+"manageEmoji" | 
+/**
  * Everything, everywhere, like the owner (except removing the owner).
  */
 "manageCommunity" | 
@@ -1063,6 +1116,66 @@ export type Role = "owner" | "moderator" | "member" |
  */
 "other"
 
+/**
+ * A kind of content a search can ask for.
+ */
+export type SearchHas = 
+/**
+ * Any file.
+ */
+"file" | 
+/**
+ * A picture.
+ */
+"image" | "video" | 
+/**
+ * A web link in its text.
+ */
+"link"
+
+/**
+ * What [`CommunityRequest::Search`] looks for: words, filters, or both.
+ */
+export type SearchQuery = { 
+/**
+ * Words every result has, in any order, ignoring case. May be empty
+ * when a filter is given. At most [`limits::SEARCH`] characters.
+ */
+words?: string; 
+/**
+ * Only in this channel.
+ */
+channel?: string | null; 
+/**
+ * Only sent by this identity.
+ */
+from?: string | null; 
+/**
+ * Only messages that mention this identity.
+ */
+mentions?: string | null; 
+/**
+ * Only messages with this kind of content.
+ */
+has?: SearchHas | null; 
+/**
+ * Only sent before this time (milliseconds since the epoch).
+ */
+before?: number | null; 
+/**
+ * Only sent at or after this time (milliseconds since the epoch).
+ */
+after?: number | null; 
+/**
+ * The next page: results older than this message (the last of the
+ * page before).
+ */
+olderThan?: string | null; 
+/**
+ * Results in one page, at most [`limits::PAGE`].
+ */
+limit: number }
+
 export type ServerInfo = { protocol: number; 
 /**
  * The server program's version.
@@ -1070,8 +1183,8 @@ export type ServerInfo = { protocol: number;
 version: string; 
 /**
  * What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
- * `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"` and
- * `"reports"` so far.
+ * `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
+ * `"reports"`, `"search"` and `"emoji"` so far.
  */
 features?: string[] }
 

@@ -24,7 +24,6 @@ jobs:
     with:
       runner: ${{ vars.RELEASE_RUNNER || '"ubuntu-latest"' }}
       tag: ${{ inputs.tag || '' }}
-    secrets: inherit
 
   fallback:
     needs: github
@@ -33,4 +32,3 @@ jobs:
     with:
       runner: ${{ vars.RELEASE_FALLBACK_RUNNER || '["self-hosted","ARM64"]' }}
       tag: ${{ inputs.tag || '' }}
-    secrets: inherit
