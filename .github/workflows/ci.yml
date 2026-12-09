@@ -22,13 +22,12 @@ concurrency:
   group: ci-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
-# On the machine CI_RUNNER names while the repository is private, and on
-# GitHub's runners once it's public or for forks, so pull request code
-# never runs on our own machine then.
+# Every job runs on GitHub's runners, so pull request code never runs on
+# our own machine.
 jobs:
   test:
     name: Tests
-    runs-on: ${{ (github.event.pull_request.head.repo.fork || !github.event.repository.private) && 'ubuntu-latest' || fromJSON(vars.CI_RUNNER || '"ubuntu-latest"') }}
+    runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: dtolnay/rust-toolchain@39008827e6b4319a349e9a42dfc90579dd25f1ca # stable
