@@ -95,8 +95,9 @@ pub mod limits {
     pub const MESSAGE: usize = 4000;
     /// Messages in one page of history.
     pub const PAGE: u32 = 100;
-    /// Characters in a reaction (one emoji, possibly several code points).
-    pub const REACTION: usize = 32;
+    /// Characters in a reaction: one emoji (possibly several code points),
+    /// or a community's own emoji written `:name:`, whose name can be 32.
+    pub const REACTION: usize = 34;
     /// The highest [`super::Channel::voice_limit`]. Without a limit, a voice
     /// channel takes any number of people.
     pub const VOICE_LIMIT: u32 = 99;
