@@ -24,7 +24,15 @@ followsCategory?: boolean; overrides?: PermissionOverride[];
  * A voice channel's most people at once; none means any number.
  * People who may move others can join it when it's full.
  */
-voiceLimit?: number | null }
+voiceLimit?: number | null; 
+/**
+ * Minimum time between messages from one person in a text channel.
+ */
+slowModeSeconds?: number | null; 
+/**
+ * Chosen bitrate in kbps for a voice channel. None means automatic.
+ */
+voiceKbps?: number | null }
 
 export type ChannelKind = 
 /**
@@ -169,6 +177,20 @@ export type CommunityRequest =
  */
 { type: "createChannel"; community: string; name: string; kind: ChannelKind; category?: string | null } | 
 /**
+ * Create a channel with its own view rules in the same transaction.
+ * Deny ViewChannel to everyone and allow only the listed role ids.
+ * A distinct request prevents older servers creating a public channel.
+ */
+{ type: "createPrivateChannel"; community: string; name: string; kind: ChannelKind; category?: string | null; roles: string[] } | 
+/**
+ * Minimum time between messages by the same member. Zero turns it off.
+ */
+{ type: "setSlowMode"; channel: string; seconds: number } | 
+/**
+ * Voice bitrate in kbps, or zero for automatic quality.
+ */
+{ type: "setVoiceQuality"; channel: string; kbps: number } | 
+/**
  * Rename a channel or change its topic.
  */
 { type: "updateChannel"; channel: string; name?: string | null; topic?: string | null; voiceLimit?: number | null } | 
@@ -188,6 +210,11 @@ export type CommunityRequest =
  * Delete a category. Its channels move above every category.
  */
 { type: "deleteCategory"; category: string } | 
+/**
+ * Delete a category and all its channels and messages together. Reject
+ * if the caller cannot delete any channel or the channel list changed.
+ */
+{ type: "deleteCategoryWithChannels"; category: string; channels: string[] } | 
 /**
  * Put the community's channels and categories in this order, in one
  * step. `layout` must list every category and channel exactly once,
