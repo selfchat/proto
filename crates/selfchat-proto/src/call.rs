@@ -81,6 +81,16 @@
 //! with a codec every device it sends to can decode, the best it can
 //! (AV1, then HEVC, VP9, H.264 and VP8), so a device whose graphics card
 //! encodes AV1 uses it with others that can play it.
+//!
+//! ## Asking for a keyframe, from 0.38
+//!
+//! A device that can't decode a track any more (a frame was broken or
+//! lost, or it fell behind) asks the sender for a keyframe with a
+//! [`KeyframeRequest`] datagram, instead of waiting for the next one the
+//! sender would make on its own. Datagrams can be lost, so it asks again
+//! about once a second while it still can't decode. The sender answers
+//! each device at most once a second, so asking often can't make it send
+//! more. Senders before 0.38 ignore the datagram (an unknown kind).
 
 use serde::{Deserialize, Serialize};
 
@@ -438,6 +448,33 @@ impl VideoCodecsPacket {
     }
 }
 
+/// The kind byte that starts a [`KeyframeRequest`].
+const KEYFRAME_REQUEST: u8 = 6;
+
+/// From 0.38: one datagram asking the other side for a keyframe of one of
+/// its tracks, because this device can't decode the track without one: a
+/// kind byte (6), then the track's byte as in a [`VideoFrame`]. Apps before
+/// 0.38 ignore it (an unknown kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyframeRequest {
+    pub track: VideoTrack,
+}
+
+impl KeyframeRequest {
+    pub fn encode(&self) -> [u8; 2] {
+        [KEYFRAME_REQUEST, self.track.byte()]
+    }
+
+    /// `None` for a datagram of another kind or the wrong length, or a
+    /// track this version doesn't know.
+    pub fn decode(datagram: &[u8]) -> Option<Self> {
+        match datagram {
+            [KEYFRAME_REQUEST, track] => Some(Self { track: VideoTrack::from_byte(*track)? }),
+            _ => None,
+        }
+    }
+}
+
 /// The kind byte that starts a [`NetworkPacket`].
 const NETWORK: u8 = 3;
 const NET_UDP_KNOWN: u8 = 1;
@@ -594,6 +631,25 @@ mod tests {
             assert_eq!(VideoCodec::of(s), Some(c), "{s}");
         }
         assert_eq!(VideoCodec::of("mp4a.40.2"), None);
+    }
+
+    #[test]
+    fn keyframe_requests_round_trip() {
+        for (track, byte) in [(VideoTrack::Camera, 0), (VideoTrack::Screen, 1)] {
+            let p = KeyframeRequest { track };
+            assert_eq!(p.encode(), [6, byte]);
+            assert_eq!(KeyframeRequest::decode(&p.encode()), Some(p));
+            // Older apps see a kind they don't know.
+            assert_eq!(StatusPacket::decode(&p.encode()), None);
+            assert_eq!(VideoCodecsPacket::decode(&p.encode()), None);
+            assert_eq!(NetworkPacket::decode(&p.encode()), None);
+            assert_eq!(AudioPacket::decode(&p.encode()), None);
+        }
+        // A track from a later version, other kinds and other lengths.
+        assert_eq!(KeyframeRequest::decode(&[6, 9]), None);
+        assert_eq!(KeyframeRequest::decode(&[2, 0]), None);
+        assert_eq!(KeyframeRequest::decode(&[6]), None);
+        assert_eq!(KeyframeRequest::decode(&[6, 0, 0]), None);
     }
 
     #[test]
