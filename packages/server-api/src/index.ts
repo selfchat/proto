@@ -650,6 +650,14 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  */
 { type: "voiceLeft"; channel: string; identity: string; by?: string | null } | 
 /**
+ * Who's talking in a voice channel now: everyone, by identity, at most
+ * [`limits::VOICES_AT_ONCE`]; empty once nobody is. Sent when that
+ * changes, and again every [`limits::TALKING_REPEAT_MS`] while someone
+ * talks, so an app that just connected knows, and one that missed the
+ * end can let it run out. Live only.
+ */
+{ type: "voiceTalking"; channel: string; talking: string[] } | 
+/**
  * The community's own emoji changed: here's the whole list.
  */
 { type: "emojiChanged"; emoji: CommunityEmoji[] } | 
