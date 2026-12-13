@@ -42,7 +42,9 @@
 //! ([`CommunityRequest::MoveInVoice`], [`CommunityRequest::DisconnectFromVoice`]). Who's in each voice channel
 //! is part of [`CommunityState::voice`], and changes arrive as live events
 //! ([`EventKind::VoiceJoined`], [`EventKind::VoiceUpdated`],
-//! [`EventKind::VoiceLeft`]). Closing the connection leaves the channel. Like
+//! [`EventKind::VoiceLeft`]). Who's talking arrives the same way
+//! ([`EventKind::VoiceTalking`]), for everyone who can see the channel, in
+//! it or not. Closing the connection leaves the channel. Like
 //! the channels, voice isn't end-to-end encrypted: the server passes it on.
 //!
 //! **Files.** A picture or file goes up before the message that carries
@@ -104,6 +106,9 @@ pub mod limits {
     /// How many people's voices the server passes on at once: the loudest
     /// of those talking.
     pub const VOICES_AT_ONCE: usize = 4;
+    /// How often, in milliseconds, a server repeats who's talking in a voice
+    /// channel ([`super::EventKind::VoiceTalking`]) while someone is.
+    pub const TALKING_REPEAT_MS: u64 = 3000;
     /// Bytes in one file.
     pub const FILE: u64 = 100 * 1024 * 1024;
     /// Files in one message.
@@ -1007,6 +1012,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         by: Option<String>,
     },
+    /// Who's talking in a voice channel now: everyone, by identity, at most
+    /// [`limits::VOICES_AT_ONCE`]; empty once nobody is. Sent when that
+    /// changes, and again every [`limits::TALKING_REPEAT_MS`] while someone
+    /// talks, so an app that just connected knows, and one that missed the
+    /// end can let it run out. Live only.
+    VoiceTalking { channel: String, talking: Vec<String> },
     /// The community's own emoji changed: here's the whole list.
     EmojiChanged { emoji: Vec<CommunityEmoji> },
     /// Any event a newer server sends: ignore it.
@@ -1281,6 +1292,14 @@ mod tests {
         assert!(serde_json::from_str::<CommunityState>(old).unwrap().voice.is_empty());
         let code: CommunityErrorCode = serde_json::from_str(r#""full""#).unwrap();
         assert_eq!(code, CommunityErrorCode::Full);
+    }
+
+    #[test]
+    fn who_is_talking_reads_back() {
+        let json = r#"{"type":"voiceTalking","channel":"v","talking":["a","b"]}"#;
+        let event: EventKind = serde_json::from_str(json).unwrap();
+        assert_eq!(event, EventKind::VoiceTalking { channel: "v".into(), talking: vec!["a".into(), "b".into()] });
+        assert_eq!(serde_json::to_string(&event).unwrap(), json);
     }
 
     #[test]
