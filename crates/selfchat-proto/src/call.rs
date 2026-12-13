@@ -82,7 +82,7 @@
 //! (AV1, then HEVC, VP9, H.264 and VP8), so a device whose graphics card
 //! encodes AV1 uses it with others that can play it.
 //!
-//! ## Asking for a keyframe, from 0.38
+//! ## Asking for a keyframe, from 0.39
 //!
 //! A device that can't decode a track any more (a frame was broken or
 //! lost, or it fell behind) asks the sender for a keyframe with a
@@ -90,7 +90,7 @@
 //! sender would make on its own. Datagrams can be lost, so it asks again
 //! about once a second while it still can't decode. The sender answers
 //! each device at most once a second, so asking often can't make it send
-//! more. Senders before 0.38 ignore the datagram (an unknown kind).
+//! more. Senders before 0.39 ignore the datagram (an unknown kind).
 
 use serde::{Deserialize, Serialize};
 
@@ -451,10 +451,10 @@ impl VideoCodecsPacket {
 /// The kind byte that starts a [`KeyframeRequest`].
 const KEYFRAME_REQUEST: u8 = 6;
 
-/// From 0.38: one datagram asking the other side for a keyframe of one of
+/// From 0.39: one datagram asking the other side for a keyframe of one of
 /// its tracks, because this device can't decode the track without one: a
 /// kind byte (6), then the track's byte as in a [`VideoFrame`]. Apps before
-/// 0.38 ignore it (an unknown kind).
+/// 0.39 ignore it (an unknown kind).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct KeyframeRequest {
     pub track: VideoTrack,
