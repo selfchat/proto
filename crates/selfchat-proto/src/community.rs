@@ -256,6 +256,21 @@ pub enum CommunityRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         category: Option<String>,
     },
+    /// Create a channel with its own view rules in the same transaction.
+    /// Deny ViewChannel to everyone and allow only the listed role ids.
+    /// A distinct request prevents older servers creating a public channel.
+    CreatePrivateChannel {
+        community: String,
+        name: String,
+        kind: ChannelKind,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        category: Option<String>,
+        roles: Vec<String>,
+    },
+    /// Minimum time between messages by the same member. Zero turns it off.
+    SetSlowMode { channel: String, seconds: u32 },
+    /// Voice bitrate in kbps, or zero for automatic quality.
+    SetVoiceQuality { channel: String, kbps: u32 },
     /// Rename a channel or change its topic.
     UpdateChannel {
         channel: String,
@@ -277,6 +292,9 @@ pub enum CommunityRequest {
     UpdateCategory { category: String, name: String },
     /// Delete a category. Its channels move above every category.
     DeleteCategory { category: String },
+    /// Delete a category and all its channels and messages together. Reject
+    /// if the caller cannot delete any channel or the channel list changed.
+    DeleteCategoryWithChannels { category: String, channels: Vec<String> },
     /// Put the community's channels and categories in this order, in one
     /// step. `layout` must list every category and channel exactly once,
     /// so a move can never leave a gap or a duplicate.
@@ -742,6 +760,12 @@ pub struct Channel {
     /// People who may move others can join it when it's full.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub voice_limit: Option<u32>,
+    /// Minimum time between messages from one person in a text channel.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub slow_mode_seconds: Option<u32>,
+    /// Chosen bitrate in kbps for a voice channel. None means automatic.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub voice_kbps: Option<u32>,
 }
 
 fn yes() -> bool {
@@ -1228,8 +1252,22 @@ mod tests {
         assert!(!member.muted_by_moderator);
         let channel: Channel = serde_json::from_str(r#"{"id":"c","community":"x","name":"Hangout","kind":"voice"}"#).unwrap();
         assert_eq!(channel.voice_limit, None);
+        assert_eq!((channel.slow_mode_seconds, channel.voice_kbps), (None, None));
         let update: CommunityRequest = serde_json::from_str(r#"{"type":"updateChannel","channel":"c","voiceLimit":0}"#).unwrap();
         assert_eq!(update, CommunityRequest::UpdateChannel { channel: "c".into(), name: None, topic: None, voice_limit: Some(0) });
+    }
+
+    #[test]
+    fn channel_controls_have_distinct_requests() {
+        for wire in [
+            r#"{"type":"createPrivateChannel","community":"c","name":"reading","kind":"text","roles":["readers"]}"#,
+            r#"{"type":"deleteCategoryWithChannels","category":"k","channels":["a","b"]}"#,
+            r#"{"type":"setSlowMode","channel":"c","seconds":30}"#,
+            r#"{"type":"setVoiceQuality","channel":"v","kbps":128}"#,
+        ] {
+            let request: CommunityRequest = serde_json::from_str(wire).unwrap();
+            assert_eq!(serde_json::to_value(request).unwrap(), serde_json::from_str::<serde_json::Value>(wire).unwrap());
+        }
     }
 
     #[test]
