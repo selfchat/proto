@@ -23,6 +23,7 @@
 //! [`Request::CallEnd`]); the call itself runs on its own connection, see
 //! [`crate::call`].
 
+use crate::community_screen::GameActivity;
 use base64::{engine::general_purpose::STANDARD as B64, Engine};
 use serde::{Deserialize, Serialize};
 
@@ -234,6 +235,11 @@ pub struct Presence {
     /// How long friends should trust this before treating you as offline,
     /// in seconds. Refreshed well before it runs out.
     pub ttl: u32,
+    /// From 0.41: the game they're playing on this device, if they show it.
+    /// Only goes to friends, with the same end as the status. Check
+    /// [`GameActivity::valid`] before showing one, and drop it if it isn't.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub game: Option<GameActivity>,
 }
 
 /// The plaintext of an MLS application message.
@@ -596,10 +602,21 @@ mod tests {
     #[test]
     fn presence_round_trips() {
         let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
-        let req = Request::Presence { from: cert, presence: Presence { state: PresenceState::Busy, ttl: 360 } };
+        let req = Request::Presence { from: cert, presence: Presence { state: PresenceState::Busy, ttl: 360, game: None } };
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains(r#""type":"presence""#) && json.contains(r#""state":"busy""#));
+        assert!(!json.contains("game"), "left out when there's none, as older apps send it");
         assert_eq!(serde_json::from_str::<Request>(&json).unwrap(), req);
+    }
+
+    #[test]
+    fn presence_carries_a_game() {
+        let game = GameActivity { title: "Chess".into(), details: String::new(), join: String::new(), started: 1_700_000_000 };
+        let p = Presence { state: PresenceState::Online, ttl: 360, game: Some(game) };
+        let json = serde_json::to_string(&p).unwrap();
+        assert_eq!(serde_json::from_str::<Presence>(&json).unwrap(), p);
+        // An older app's status has none.
+        assert_eq!(serde_json::from_str::<Presence>(r#"{"state":"online","ttl":360}"#).unwrap().game, None);
     }
 
     #[test]

@@ -66,6 +66,12 @@
 //! like a file, and [`EventKind::EmojiChanged`] says the list changed.
 //! Their pictures come with [`CommunityRequest::Download`], for any member.
 //!
+//! **Games.** An app can say which game its person is playing with
+//! [`CommunityRequest::SetGame`], whether or not they're in a voice
+//! channel. Everyone playing something is in [`CommunityState::playing`],
+//! and [`EventKind::Playing`] says when that changes. The server never
+//! stores it, and forgets it when the connection that said it closes.
+//!
 //! **Older and newer apps.** Unknown requests are answered with
 //! [`CommunityErrorCode::Unsupported`]; unknown events and fields are
 //! ignored ([`EventKind::Unknown`]). [`ServerInfo::features`] says what a
@@ -77,6 +83,8 @@
 
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use serde::{Deserialize, Serialize};
+
+use crate::community_screen::GameActivity;
 
 use crate::identity::{DeviceCert, IdentityId};
 
@@ -504,6 +512,18 @@ pub enum CommunityRequest {
     RenameEmoji { emoji: String, name: String },
     /// Remove one of the community's emoji. Messages keep its `:name:` as text.
     RemoveEmoji { emoji: String },
+
+    /// The game you're playing on this device, for everyone in `community`;
+    /// left out, you stopped. It lasts until this connection closes, and a
+    /// newer one replaces it. Refused if it isn't [`GameActivity::valid`].
+    /// Answered with [`CommunityResponse::Ok`]; members see
+    /// [`EventKind::Playing`]. Servers without the `"games"` feature answer
+    /// [`CommunityErrorCode::Unsupported`].
+    SetGame {
+        community: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        game: Option<GameActivity>,
+    },
 }
 
 /// What [`CommunityRequest::Search`] looks for: words, filters, or both.
@@ -653,7 +673,7 @@ pub struct ServerInfo {
     pub version: String,
     /// What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
     /// `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
-    /// `"reports"`, `"search"` and `"emoji"` so far.
+    /// `"reports"`, `"search"`, `"emoji"` and `"games"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -707,6 +727,20 @@ pub struct CommunityState {
     /// `"emoji"` feature.
     #[serde(default)]
     pub emoji: Vec<CommunityEmoji>,
+    /// Who's playing a game right now, in a voice channel or not. Empty
+    /// from servers without the `"games"` feature.
+    #[serde(default)]
+    pub playing: Vec<Playing>,
+}
+
+/// A member and the game they're playing.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Playing {
+    /// Their selfchat identity, base64url.
+    pub identity: String,
+    pub game: GameActivity,
 }
 
 /// Someone in a voice channel.
@@ -967,6 +1001,13 @@ pub enum EventKind {
     Reaction { channel: String, message: String, emoji: String, by: String, on: bool },
     Typing { channel: String, by: String },
     Presence { identity: String, online: bool },
+    /// A member started or changed game, or stopped playing (`game` left
+    /// out). Live only.
+    Playing {
+        identity: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        game: Option<GameActivity>,
+    },
     CommunityUpdated { summary: CommunitySummary },
     ChannelCreated { channel: Channel },
     ChannelUpdated { channel: Channel },
@@ -1346,5 +1387,20 @@ mod tests {
         });
         let state: CommunityState = serde_json::from_value(state).unwrap();
         assert!(state.emoji.is_empty());
+        assert!(state.playing.is_empty());
+    }
+
+    #[test]
+    fn a_game_for_a_community_reads_back() {
+        let game = GameActivity { title: "Chess".into(), details: String::new(), join: String::new(), started: 1_700_000_000 };
+        let req = CommunityRequest::SetGame { community: "c".into(), game: Some(game.clone()) };
+        let json = serde_json::to_string(&req).unwrap();
+        assert!(json.starts_with(r#"{"type":"setGame","community":"c","game":{"title":"Chess""#));
+        assert_eq!(serde_json::from_str::<CommunityRequest>(&json).unwrap(), req);
+        let stop: CommunityRequest = serde_json::from_str(r#"{"type":"setGame","community":"c"}"#).unwrap();
+        assert_eq!(stop, CommunityRequest::SetGame { community: "c".into(), game: None });
+        let event = EventKind::Playing { identity: "a".into(), game: Some(game) };
+        let json = serde_json::to_string(&event).unwrap();
+        assert_eq!(serde_json::from_str::<EventKind>(&json).unwrap(), event);
     }
 }

@@ -1,4 +1,6 @@
 //! Optional screen sharing and game activity inside one voice channel.
+//! A game also reaches friends with [`crate::dm::Presence`] and communities
+//! with [`crate::community::CommunityRequest::SetGame`], in a voice channel or not.
 //! The app sends a presence datagram every two seconds. The server echoes
 //! it to acknowledge support and forwards it only to other participating
 //! seats in this community and channel. Forget it after six seconds.
