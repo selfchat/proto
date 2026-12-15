@@ -410,7 +410,16 @@ export type CommunityRequest =
 /**
  * Remove one of the community's emoji. Messages keep its `:name:` as text.
  */
-{ type: "removeEmoji"; emoji: string }
+{ type: "removeEmoji"; emoji: string } | 
+/**
+ * The game you're playing on this device, for everyone in `community`;
+ * left out, you stopped. It lasts until this connection closes, and a
+ * newer one replaces it. Refused if it isn't [`GameActivity::valid`].
+ * Answered with [`CommunityResponse::Ok`]; members see
+ * [`EventKind::Playing`]. Servers without the `"games"` feature answer
+ * [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "setGame"; community: string; game?: GameActivity | null }
 
 export type CommunityResponse = { type: "info"; server: ServerInfo } | 
 /**
@@ -485,7 +494,12 @@ voice?: VoiceMember[];
  * The community's own emoji, by name. Empty from servers without the
  * `"emoji"` feature.
  */
-emoji?: CommunityEmoji[] }
+emoji?: CommunityEmoji[]; 
+/**
+ * Who's playing a game right now, in a voice channel or not. Empty
+ * from servers without the `"games"` feature.
+ */
+playing?: Playing[] }
 
 export type CommunitySummary = { 
 /**
@@ -609,7 +623,12 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
 /**
  * A message was pinned or unpinned: `message` as it is now.
  */
-{ type: "messagePinned"; message: Message } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | { type: "communityUpdated"; summary: CommunitySummary } | { type: "channelCreated"; channel: Channel } | { type: "channelUpdated"; channel: Channel } | { type: "channelDeleted"; channel: string } | { type: "categoryCreated"; category: Category } | { type: "categoryUpdated"; category: Category } | { type: "categoryDeleted"; category: string } | { type: "layoutChanged"; layout: Layout } | { type: "memberJoined"; member: Member } | 
+{ type: "messagePinned"; message: Message } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | 
+/**
+ * A member started or changed game, or stopped playing (`game` left
+ * out). Live only.
+ */
+{ type: "playing"; identity: string; game?: GameActivity | null } | { type: "communityUpdated"; summary: CommunitySummary } | { type: "channelCreated"; channel: Channel } | { type: "channelUpdated"; channel: Channel } | { type: "channelDeleted"; channel: string } | { type: "categoryCreated"; category: Category } | { type: "categoryUpdated"; category: Category } | { type: "categoryDeleted"; category: string } | { type: "layoutChanged"; layout: Layout } | { type: "memberJoined"; member: Member } | 
 /**
  * Left, or was removed or banned.
  */
@@ -665,6 +684,12 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  * Any event a newer server sends: ignore it.
  */
 { type: "unknown" }
+
+export type GameActivity = { title: string; details: string; join: string; 
+/**
+ * Unix seconds when you started playing.
+ */
+started: number }
 
 export type Health = { ok: boolean; version: string }
 
@@ -1097,6 +1122,15 @@ export type PermissionOverride = { who: OverrideTarget; allow?: Permission[]; de
 export type Pinned = { by: string; at: number }
 
 /**
+ * A member and the game they're playing.
+ */
+export type Playing = { 
+/**
+ * Their selfchat identity, base64url.
+ */
+identity: string; game: GameActivity }
+
+/**
  * Which push service a device token belongs to.
  */
 export type PushPlatform = 
@@ -1219,7 +1253,7 @@ version: string;
 /**
  * What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
  * `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
- * `"reports"`, `"search"` and `"emoji"` so far.
+ * `"reports"`, `"search"`, `"emoji"` and `"games"` so far.
  */
 features?: string[] }
 
