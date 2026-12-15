@@ -110,9 +110,84 @@ impl<'a> Screen<'a> {
     }
 }
 
+/// One 20 ms stereo Opus packet, separate from the microphone. The
+/// server checks the same seat and channel as for the shared picture.
+/// The sequence is independent of voice, so a muted mic stays silent.
+pub struct GameAudio<'a> {
+    pub seat: u32,
+    pub channel: &'a str,
+    pub seq: u32,
+    pub opus: &'a [u8],
+}
+
+impl<'a> GameAudio<'a> {
+    const KIND: u8 = 20;
+    const MAX: usize = 1150;
+
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let n = u8::try_from(self.channel.len()).ok()?;
+        if n == 0 || self.opus.is_empty() || 10 + n as usize + self.opus.len() > Self::MAX {
+            return None;
+        }
+        Some(
+            [
+                &[Self::KIND, n][..],
+                &self.seat.to_be_bytes(),
+                &self.seq.to_be_bytes(),
+                self.channel.as_bytes(),
+                self.opus,
+            ]
+            .concat(),
+        )
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.first() != Some(&Self::KIND) || bytes.len() > Self::MAX {
+            return None;
+        }
+        let end = 10 + *bytes.get(1)? as usize;
+        if end == 10 || end >= bytes.len() {
+            return None;
+        }
+        Some(Self {
+            seat: u32::from_be_bytes(bytes[2..6].try_into().ok()?),
+            seq: u32::from_be_bytes(bytes[6..10].try_into().ok()?),
+            channel: std::str::from_utf8(&bytes[10..end]).ok()?,
+            opus: &bytes[end..],
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn game_audio_is_bounded_and_distinct_from_voice() {
+        let sound = GameAudio {
+            seat: 1,
+            channel: "club",
+            seq: 42,
+            opus: &[7],
+        };
+        let data = sound.encode().unwrap();
+        for end in 0..data.len() {
+            assert!(GameAudio::decode(&data[..end]).is_none());
+        }
+        assert!(crate::community::VoiceSend::decode(&data).is_none());
+        assert!(crate::community::VoiceAudio::decode(&data).is_none());
+        let got = GameAudio::decode(&data).unwrap();
+        assert_eq!(
+            (got.seat, got.channel, got.seq, got.opus),
+            (1, "club", 42, &[7][..])
+        );
+        assert!(GameAudio {
+            opus: &[0; 1150],
+            ..sound
+        }
+        .encode()
+        .is_none());
+    }
 
     #[test]
     fn presence_is_bounded_and_optional() {
