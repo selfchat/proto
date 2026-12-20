@@ -27,8 +27,16 @@ use serde::{Deserialize, Serialize};
 /// The role every member has.
 pub const EVERYONE: &str = "everyone";
 
-/// The colours a role can have, by name.
+/// The ready-made colours a role can have, by name. A role can also have a
+/// colour of its own ([`valid_role_color`]).
 pub const ROLE_COLORS: &[&str] = &["volt", "aqua", "sky", "lilac", "rose", "amber"];
+
+/// Whether `color` can be a role's colour: one of [`ROLE_COLORS`], or
+/// `#rrggbb` (lowercase) on servers with the `"roleColors"` feature. Apps
+/// that don't know the colour show the usual text colour instead.
+pub fn valid_role_color(color: &str) -> bool {
+    ROLE_COLORS.contains(&color) || (crate::dm::hex_color(color) && !color.bytes().any(|b| b.is_ascii_uppercase()))
+}
 
 /// Something a role can let people do.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
@@ -61,6 +69,9 @@ pub enum Permission {
     BanMembers,
     /// Add, rename and remove the community's own emoji.
     ManageEmoji,
+    /// See which version the community server runs. It tells people what
+    /// the server is running, so nobody has it unless they're given it.
+    SeeServerVersion,
     /// Everything, everywhere, like the owner (except removing the owner).
     ManageCommunity,
     /// A permission a newer server knows: never allowed by this copy.
@@ -87,6 +98,7 @@ impl Permission {
         Permission::RemoveMembers,
         Permission::BanMembers,
         Permission::ManageEmoji,
+        Permission::SeeServerVersion,
         Permission::ManageCommunity,
     ];
 
@@ -141,7 +153,8 @@ pub struct CommunityRole {
     /// [`EVERYONE`] for the built-in role, otherwise random.
     pub id: String,
     pub name: String,
-    /// One of [`ROLE_COLORS`]: names of people with this role show in it
+    /// One of [`ROLE_COLORS`], or a colour of its own as `#rrggbb`
+    /// ([`valid_role_color`]): names of people with this role show in it
     /// (the highest role with a colour wins). Each app draws it readable on
     /// its own theme.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -443,5 +456,36 @@ mod tests {
         let roles = vec![role(EVERYONE, 0, &p)];
         let none: Vec<String> = vec![];
         assert!(!permissions(who("a", &none), &roles, Place::community()).contains(&Unknown));
+    }
+
+    #[test]
+    fn a_role_can_have_a_colour_of_its_own() {
+        for ok in ["volt", "amber", "#12ab9f"] {
+            assert!(valid_role_color(ok), "{ok}");
+        }
+        for no in ["", "green", "#12AB9F", "#12ab9", "12ab9f", "gradient:#111111,#222222,90", "#12ab9f;x"] {
+            assert!(!valid_role_color(no), "{no}");
+        }
+    }
+
+    #[test]
+    fn the_servers_version_is_for_people_given_it() {
+        let none: Vec<String> = vec![];
+        let plain = role(EVERYONE, 0, Permission::EVERYONE_DEFAULT);
+        let moderators = role("mods", 1, Permission::MODERATOR_DEFAULT);
+        let keepers = role("keepers", 2, &[SeeServerVersion]);
+        let managers = role("managers", 3, &[ManageCommunity]);
+        let roles = [managers, keepers, moderators, plain];
+        let sees = |ids: &[&str], owner: bool| {
+            let ids: Vec<String> = ids.iter().map(|s| s.to_string()).collect();
+            permissions(Who { identity: "a", owner, roles: &ids }, &roles, Place::community()).contains(&SeeServerVersion)
+        };
+        assert!(!sees(&[], false));
+        assert!(!sees(&["mods"], false), "moderators don't have it to start with");
+        assert!(sees(&["keepers"], false));
+        assert!(sees(&["managers"], false));
+        assert!(permissions(Who { identity: "a", owner: true, roles: &none }, &roles, Place::community()).contains(&SeeServerVersion));
+        assert!(!SeeServerVersion.per_channel());
+        assert_eq!(serde_json::to_value(SeeServerVersion).unwrap(), "seeServerVersion");
     }
 }
