@@ -7,7 +7,7 @@
 //! Each low-priority unidirectional stream carries one screen frame.
 //! Check the seat AND channel against the connection before forwarding.
 //! The channel matters because a moderator can move a seat without changing its id.
-use crate::call::{VideoFrame, VideoTrack};
+use crate::call::{VideoCodec, VideoCodecsPacket, VideoFrame, VideoTrack};
 use serde::{Deserialize, Serialize};
 
 const PRESENCE: u8 = 18;
@@ -160,6 +160,60 @@ impl<'a> GameAudio<'a> {
     }
 }
 
+/// From 0.43: the codec families this device can decode, as
+/// [`VideoCodecsPacket`] says in a call, so a screen shared in a voice
+/// channel goes out in the best codec everyone there can play. Sent with
+/// each [`Presence`]; the server checks the seat and channel, then passes
+/// it on to the other participating seats. It's a datagram of its own
+/// because apps and servers before 0.43 refuse a [`Presence`] with a field
+/// they don't know. They ignore this one, and a device that never sent it
+/// is sent H.264 or VP8. Forget it with the seat's presence.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ChannelCodecs<'a> {
+    pub seat: u32,
+    pub channel: &'a str,
+    pub codecs: Vec<VideoCodec>,
+}
+
+impl<'a> ChannelCodecs<'a> {
+    const KIND: u8 = 21;
+
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        let n = u8::try_from(self.channel.len()).ok()?;
+        if n == 0 {
+            return None;
+        }
+        let codecs = VideoCodecsPacket {
+            codecs: self.codecs.clone(),
+        };
+        Some(
+            [
+                &[Self::KIND, n][..],
+                &self.seat.to_be_bytes(),
+                self.channel.as_bytes(),
+                &codecs.encode(),
+            ]
+            .concat(),
+        )
+    }
+
+    pub fn decode(bytes: &'a [u8]) -> Option<Self> {
+        if bytes.first() != Some(&Self::KIND) {
+            return None;
+        }
+        let end = 6 + *bytes.get(1)? as usize;
+        let channel = std::str::from_utf8(bytes.get(6..end)?).ok()?;
+        if channel.is_empty() {
+            return None;
+        }
+        Some(Self {
+            seat: u32::from_be_bytes(bytes[2..6].try_into().ok()?),
+            channel,
+            codecs: VideoCodecsPacket::decode(bytes.get(end..)?)?.codecs,
+        })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +243,27 @@ mod tests {
         }
         .encode()
         .is_none());
+    }
+
+    #[test]
+    fn codecs_are_whole_and_nothing_older_reads_them() {
+        let said = ChannelCodecs {
+            seat: 7,
+            channel: "games",
+            codecs: vec![VideoCodec::H264, VideoCodec::Av1],
+        };
+        let data = said.encode().unwrap();
+        assert_eq!(ChannelCodecs::decode(&data), Some(said));
+        for end in 0..data.len() {
+            assert!(ChannelCodecs::decode(&data[..end]).is_none());
+        }
+        assert!(ChannelCodecs::decode(&[&data[..], &[0]].concat()).is_none());
+        // What servers and apps before 0.43 try a datagram as.
+        assert!(Presence::decode(&data).is_none());
+        assert!(GameAudio::decode(&data).is_none());
+        assert!(crate::call::AudioPacket::decode(&data).is_none());
+        assert!(crate::community::VoiceSend::decode(&data).is_none());
+        assert!(crate::community::VoiceAudio::decode(&data).is_none());
     }
 
     #[test]
