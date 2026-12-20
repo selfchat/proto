@@ -448,6 +448,39 @@ impl VideoCodecsPacket {
     }
 }
 
+/// The kind byte that starts a [`SharedSound`].
+const SHARED_SOUND: u8 = 7;
+
+/// From 0.43: one datagram of the sound of what someone shares, apart from
+/// their voice: a kind byte (7), the sequence number (4 bytes, big endian),
+/// then one 20 ms Opus packet in stereo. Sent only while their screen is on,
+/// and it doesn't stop with their microphone. The sequence is its own. Apps
+/// before 0.43 ignore it (an unknown kind).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SharedSound<'a> {
+    pub seq: u32,
+    pub opus: &'a [u8],
+}
+
+impl<'a> SharedSound<'a> {
+    /// `None` without a packet, or with one too long for a datagram.
+    pub fn encode(&self) -> Option<Vec<u8>> {
+        if self.opus.is_empty() || self.opus.len() > MAX_PAYLOAD {
+            return None;
+        }
+        Some([&[SHARED_SOUND][..], &self.seq.to_be_bytes(), self.opus].concat())
+    }
+
+    pub fn decode(datagram: &'a [u8]) -> Option<Self> {
+        let (&kind, rest) = datagram.split_first()?;
+        if kind != SHARED_SOUND || rest.len() < 5 || rest.len() - 4 > MAX_PAYLOAD {
+            return None;
+        }
+        let seq = u32::from_be_bytes(rest[..4].try_into().ok()?);
+        Some(Self { seq, opus: &rest[4..] })
+    }
+}
+
 /// The kind byte that starts a [`KeyframeRequest`].
 const KEYFRAME_REQUEST: u8 = 6;
 
@@ -540,6 +573,17 @@ mod tests {
     use super::*;
     use crate::dm::{decode_frame_body, encode_frame};
     use crate::identity::{DeviceKey, RecoveryWords};
+
+    #[test]
+    fn shared_sound_is_told_apart_from_a_voice() {
+        let sound = SharedSound { seq: 9, opus: &[1, 2, 3] };
+        let data = sound.encode().unwrap();
+        assert_eq!(SharedSound::decode(&data), Some(sound));
+        assert_eq!(AudioPacket::decode(&data), None);
+        assert_eq!(SharedSound::decode(&data[..5]), None);
+        assert_eq!(SharedSound { seq: 0, opus: &[] }.encode(), None);
+        assert_eq!(SharedSound { seq: 0, opus: &[0; MAX_PAYLOAD + 1] }.encode(), None);
+    }
 
     #[test]
     fn audio_packets_round_trip() {
