@@ -9,6 +9,27 @@ export type BackupInfo = { size: number; updatedAt: number }
  */
 export type BackupList = { backups: BackupInfo[] }
 
+/**
+ * Someone banned from a community.
+ */
+export type Ban = { identity: string; 
+/**
+ * The name they show with on this server; empty if they never set one.
+ */
+name?: string; 
+/**
+ * Who banned them; left out for a ban from before servers kept it.
+ */
+by?: string | null; 
+/**
+ * The name `by` shows with; empty if it isn't known.
+ */
+byName?: string; 
+/**
+ * Seconds since the epoch.
+ */
+at: number }
+
 export type Category = { id: string; community: string; name: string; overrides?: PermissionOverride[] }
 
 export type Channel = { id: string; community: string; name: string; kind: ChannelKind; topic?: string; 
@@ -121,7 +142,8 @@ width?: number | null; height?: number | null }
 
 export type CommunityRequest = 
 /**
- * What this server is. Works before signing in.
+ * What this server is. Works before signing in, without its version:
+ * see [`ServerInfo::version`]. Ask again after your roles change.
  */
 { type: "info" } | 
 /**
@@ -168,7 +190,8 @@ export type CommunityRequest =
  */
 { type: "community"; community: string } | 
 /**
- * Change a community's name or description. Owner only.
+ * Change a community's name or description. Needs
+ * [`Permission::ManageCommunity`].
  */
 { type: "updateCommunity"; community: string; name?: string | null; description?: string | null } | 
 /**
@@ -412,6 +435,46 @@ export type CommunityRequest =
  */
 { type: "removeEmoji"; emoji: string } | 
 /**
+ * Give the community a picture or banner, in place of the one it has:
+ * the picture's `size` bytes (PNG, JPEG or WebP, at most
+ * [`limits::PICTURE_FILE`] or [`limits::BANNER_FILE`]) follow this
+ * frame, as with [`Self::Upload`]. Needs
+ * [`Permission::ManageCommunity`]. Answered with
+ * [`CommunityResponse::Ok`]; members see
+ * [`EventKind::CommunityUpdated`]. Servers without the `"pictures"`
+ * feature answer [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "setCommunityPicture"; community: string; kind: PictureKind; mime: string; size: number } | 
+/**
+ * Take the community's picture or banner away.
+ */
+{ type: "removeCommunityPicture"; community: string; kind: PictureKind } | 
+/**
+ * Everyone banned from the community, newest first. Needs
+ * [`Permission::BanMembers`]. Answered with [`CommunityResponse::Bans`].
+ * Servers without the `"bans"` feature answer
+ * [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "bans"; community: string } | 
+/**
+ * What moderators did, newest first, for people who may
+ * [`Permission::ManageMessages`]: a page of at most `limit`
+ * ([`limits::PAGE`]), older than the entry `before` when given.
+ * Answered with [`CommunityResponse::ModeratorLog`]. Servers without
+ * the `"moderatorLog"` feature answer
+ * [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "moderatorLog"; community: string; before?: number | null; limit: number } | 
+/**
+ * Delete the community and everything in it, for good. Owner only.
+ * Answered with [`CommunityResponse::Ok`]; every member connected sees
+ * [`EventKind::CommunityDeleted`], then [`EventKind::MemberLeft`] for
+ * themselves, which apps before 0.42 understand. Servers without the
+ * `"deleteCommunity"` feature answer
+ * [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "deleteCommunity"; community: string } | 
+/**
  * The game you're playing on this device, for everyone in `community`;
  * left out, you stopped. It lasts until this connection closes, and a
  * newer one replaces it. Refused if it isn't [`GameActivity::valid`].
@@ -438,7 +501,11 @@ export type CommunityResponse = { type: "info"; server: ServerInfo } |
  * Live events follow on this stream. `latest` is the server's newest
  * event number.
  */
-{ type: "subscribed"; latest: number } | { type: "role"; role: CommunityRole } | { type: "reports"; reports: Report[] } | { type: "emoji"; emoji: CommunityEmoji } | 
+{ type: "subscribed"; latest: number } | { type: "role"; role: CommunityRole } | { type: "reports"; reports: Report[] } | { type: "emoji"; emoji: CommunityEmoji } | { type: "bans"; bans: Ban[] } | 
+/**
+ * `more` says there are older entries.
+ */
+{ type: "moderatorLog"; entries: LogEntry[]; more: boolean } | 
 /**
  * You're in a voice channel: `you` is your own entry, `members` everyone
  * in it (you included).
@@ -454,7 +521,8 @@ export type CommunityRole = {
  */
 id: string; name: string; 
 /**
- * One of [`ROLE_COLORS`]: names of people with this role show in it
+ * One of [`ROLE_COLORS`], or a colour of its own as `#rrggbb`
+ * ([`valid_role_color`]): names of people with this role show in it
  * (the highest role with a colour wins). Each app draws it readable on
  * its own theme.
  */
@@ -505,7 +573,12 @@ export type CommunitySummary = {
 /**
  * The community's key, base64url.
  */
-id: string; name: string; description?: string; members: number }
+id: string; name: string; description?: string; members: number; 
+/**
+ * Its picture and banner, as file ids for
+ * [`CommunityRequest::Download`], if it has them.
+ */
+picture?: string | null; banner?: string | null }
 
 export type DepositResponse = { id: string }
 
@@ -628,7 +701,17 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
  * A member started or changed game, or stopped playing (`game` left
  * out). Live only.
  */
-{ type: "playing"; identity: string; game?: GameActivity | null } | { type: "communityUpdated"; summary: CommunitySummary } | { type: "channelCreated"; channel: Channel } | { type: "channelUpdated"; channel: Channel } | { type: "channelDeleted"; channel: string } | { type: "categoryCreated"; category: Category } | { type: "categoryUpdated"; category: Category } | { type: "categoryDeleted"; category: string } | { type: "layoutChanged"; layout: Layout } | { type: "memberJoined"; member: Member } | 
+{ type: "playing"; identity: string; game?: GameActivity | null } | 
+/**
+ * Its name, description, picture or banner changed.
+ */
+{ type: "communityUpdated"; summary: CommunitySummary } | 
+/**
+ * The owner deleted the community: nothing of it is left. Live only;
+ * an app that was away finds it gone from
+ * [`CommunityRequest::MyCommunities`].
+ */
+{ type: "communityDeleted" } | { type: "channelCreated"; channel: Channel } | { type: "channelUpdated"; channel: Channel } | { type: "channelDeleted"; channel: string } | { type: "categoryCreated"; category: Category } | { type: "categoryUpdated"; category: Category } | { type: "categoryDeleted"; category: string } | { type: "layoutChanged"; layout: Layout } | { type: "memberJoined"; member: Member } | 
 /**
  * Left, or was removed or banned.
  */
@@ -797,6 +880,23 @@ id: number; community: string;
  */
 at: number; event: EventKind }
 
+/**
+ * One thing a moderator did.
+ */
+export type LogEntry = { 
+/**
+ * Counts up: newer entries have higher numbers.
+ */
+id: number; 
+/**
+ * Who did it, by identity, and the name they show with.
+ */
+by: string; byName?: string; 
+/**
+ * Milliseconds since the epoch.
+ */
+at: number; action: ModeratorAction }
+
 export type MailboxItem = { id: string; envelope: Envelope; 
 /**
  * The mailbox's clock when it arrived, milliseconds since the epoch.
@@ -915,6 +1015,29 @@ export type Mode =
  * A mailbox server. Sent as `personalNode`, its old name.
  */
 "personalNode" | "communityServer"
+
+/**
+ * What a moderator did. `identity` is who it was done to, and `name` the
+ * name they show with now (empty if they never set one).
+ */
+export type ModeratorAction = { type: "memberRemoved"; identity: string; name?: string } | { type: "memberBanned"; identity: string; name?: string } | { type: "memberUnbanned"; identity: string; name?: string } | 
+/**
+ * Someone else's message was deleted. `channel` is left out when it's
+ * gone or you can't see it.
+ */
+{ type: "messageDeleted"; identity: string; name?: string; channel?: string | null } | 
+/**
+ * Someone was given or lost roles, by the roles' names then.
+ */
+{ type: "rolesGiven"; identity: string; name?: string; added?: string[]; removed?: string[] } | 
+/**
+ * `role` is the role's name, for these three.
+ */
+{ type: "roleCreated"; role: string } | { type: "roleChanged"; role: string } | { type: "roleDeleted"; role: string } | 
+/**
+ * Anything a newer server writes down.
+ */
+{ type: "unknown" }
 
 /**
  * What a mailbox is doing: `selfchat-server status`, `GET /v1/status`, and
@@ -1103,6 +1226,11 @@ export type Permission =
  */
 "manageEmoji" | 
 /**
+ * See which version the community server runs. It tells people what
+ * the server is running, so nobody has it unless they're given it.
+ */
+"seeServerVersion" | 
+/**
  * Everything, everywhere, like the owner (except removing the owner).
  */
 "manageCommunity" | 
@@ -1115,6 +1243,19 @@ export type Permission =
  * What one role or member may do differently in a category or channel.
  */
 export type PermissionOverride = { who: OverrideTarget; allow?: Permission[]; deny?: Permission[] }
+
+/**
+ * Which of a community's two pictures.
+ */
+export type PictureKind = 
+/**
+ * The square one, beside its name.
+ */
+"picture" | 
+/**
+ * The wide one, above its channels.
+ */
+"banner"
 
 /**
  * Who pinned a message, and when.
@@ -1247,13 +1388,17 @@ limit: number }
 
 export type ServerInfo = { protocol: number; 
 /**
- * The server program's version.
+ * The server program's version. From 0.42 only for people who may
+ * [`Permission::SeeServerVersion`] in a community on this server;
+ * empty for everyone else, and before signing in.
  */
-version: string; 
+version?: string; 
 /**
  * What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
  * `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
- * `"reports"`, `"search"`, `"emoji"` and `"games"` so far.
+ * `"reports"`, `"search"`, `"emoji"`, `"games"`, `"roleColors"`,
+ * `"serverVersion"` (the permission), `"pictures"`, `"bans"`,
+ * `"moderatorLog"` and `"deleteCommunity"` so far.
  */
 features?: string[] }
 

@@ -66,6 +66,16 @@
 //! like a file, and [`EventKind::EmojiChanged`] says the list changed.
 //! Their pictures come with [`CommunityRequest::Download`], for any member.
 //!
+//! **Picture and banner.** [`CommunityRequest::SetCommunityPicture`] uploads
+//! one like a file. [`CommunitySummary::picture`] and
+//! [`CommunitySummary::banner`] are file ids for
+//! [`CommunityRequest::Download`], for any member.
+//!
+//! **Bans and the moderator log.** [`CommunityRequest::Bans`] lists who's
+//! banned, by whom and when. [`CommunityRequest::ModeratorLog`] lists what
+//! moderators did ([`ModeratorAction`]), newest first. It never holds the
+//! text of a deleted message.
+//!
 //! **Games.** An app can say which game its person is playing with
 //! [`CommunityRequest::SetGame`], whether or not they're in a voice
 //! channel. Everyone playing something is in [`CommunityState::playing`],
@@ -89,7 +99,7 @@ use crate::community_screen::GameActivity;
 use crate::identity::{DeviceCert, IdentityId};
 
 pub use crate::community_roles::{
-    permissions, rank, role_color, CommunityRole, OverrideTarget, Permission, PermissionOverride, Place, Report, Who, EVERYONE, ROLE_COLORS,
+    permissions, rank, role_color, valid_role_color, CommunityRole, OverrideTarget, Permission, PermissionOverride, Place, Report, Who, EVERYONE, ROLE_COLORS,
 };
 
 /// ALPN for apps talking to a community server, version 1.
@@ -137,6 +147,10 @@ pub mod limits {
     pub const EMOJI_NAME: std::ops::RangeInclusive<usize> = 2..=32;
     /// Roles in one community, besides everyone.
     pub const ROLES: usize = 100;
+    /// Bytes in a community's picture.
+    pub const PICTURE_FILE: u64 = 1024 * 1024;
+    /// Bytes in a community's banner.
+    pub const BANNER_FILE: u64 = 4 * 1024 * 1024;
 }
 
 // Links ----------------------------------------------------------------------
@@ -213,7 +227,8 @@ fn decode_link<T: for<'de> Deserialize<'de>>(prefix: &str, input: &str) -> Optio
 #[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(tag = "type", rename_all = "camelCase")]
 pub enum CommunityRequest {
-    /// What this server is. Works before signing in.
+    /// What this server is. Works before signing in, without its version:
+    /// see [`ServerInfo::version`]. Ask again after your roles change.
     Info,
     /// Sign in: the device certificate of the device that connected.
     /// Answered with [`CommunityResponse::Welcome`].
@@ -251,7 +266,8 @@ pub enum CommunityRequest {
     /// Everything about one community you're in: its channels, categories,
     /// members and the latest event number.
     Community { community: String },
-    /// Change a community's name or description. Owner only.
+    /// Change a community's name or description. Needs
+    /// [`Permission::ManageCommunity`].
     UpdateCommunity {
         community: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -513,6 +529,44 @@ pub enum CommunityRequest {
     /// Remove one of the community's emoji. Messages keep its `:name:` as text.
     RemoveEmoji { emoji: String },
 
+    /// Give the community a picture or banner, in place of the one it has:
+    /// the picture's `size` bytes (PNG, JPEG or WebP, at most
+    /// [`limits::PICTURE_FILE`] or [`limits::BANNER_FILE`]) follow this
+    /// frame, as with [`Self::Upload`]. Needs
+    /// [`Permission::ManageCommunity`]. Answered with
+    /// [`CommunityResponse::Ok`]; members see
+    /// [`EventKind::CommunityUpdated`]. Servers without the `"pictures"`
+    /// feature answer [`CommunityErrorCode::Unsupported`].
+    SetCommunityPicture { community: String, kind: PictureKind, mime: String, size: u64 },
+    /// Take the community's picture or banner away.
+    RemoveCommunityPicture { community: String, kind: PictureKind },
+
+    /// Everyone banned from the community, newest first. Needs
+    /// [`Permission::BanMembers`]. Answered with [`CommunityResponse::Bans`].
+    /// Servers without the `"bans"` feature answer
+    /// [`CommunityErrorCode::Unsupported`].
+    Bans { community: String },
+    /// What moderators did, newest first, for people who may
+    /// [`Permission::ManageMessages`]: a page of at most `limit`
+    /// ([`limits::PAGE`]), older than the entry `before` when given.
+    /// Answered with [`CommunityResponse::ModeratorLog`]. Servers without
+    /// the `"moderatorLog"` feature answer
+    /// [`CommunityErrorCode::Unsupported`].
+    ModeratorLog {
+        community: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        before: Option<u64>,
+        limit: u32,
+    },
+
+    /// Delete the community and everything in it, for good. Owner only.
+    /// Answered with [`CommunityResponse::Ok`]; every member connected sees
+    /// [`EventKind::CommunityDeleted`], then [`EventKind::MemberLeft`] for
+    /// themselves, which apps before 0.42 understand. Servers without the
+    /// `"deleteCommunity"` feature answer
+    /// [`CommunityErrorCode::Unsupported`].
+    DeleteCommunity { community: String },
+
     /// The game you're playing on this device, for everyone in `community`;
     /// left out, you stopped. It lasts until this connection closes, and a
     /// newer one replaces it. Refused if it isn't [`GameActivity::valid`].
@@ -588,6 +642,101 @@ pub struct CommunityEmoji {
     pub mime: String,
 }
 
+/// Which of a community's two pictures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub enum PictureKind {
+    /// The square one, beside its name.
+    Picture,
+    /// The wide one, above its channels.
+    Banner,
+}
+
+/// Someone banned from a community.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct Ban {
+    pub identity: String,
+    /// The name they show with on this server; empty if they never set one.
+    #[serde(default)]
+    pub name: String,
+    /// Who banned them; left out for a ban from before servers kept it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub by: Option<String>,
+    /// The name `by` shows with; empty if it isn't known.
+    #[serde(default)]
+    pub by_name: String,
+    /// Seconds since the epoch.
+    pub at: i64,
+}
+
+/// One thing a moderator did.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct LogEntry {
+    /// Counts up: newer entries have higher numbers.
+    pub id: u64,
+    /// Who did it, by identity, and the name they show with.
+    pub by: String,
+    #[serde(default)]
+    pub by_name: String,
+    /// Milliseconds since the epoch.
+    pub at: i64,
+    pub action: ModeratorAction,
+}
+
+/// What a moderator did. `identity` is who it was done to, and `name` the
+/// name they show with now (empty if they never set one).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum ModeratorAction {
+    MemberRemoved {
+        identity: String,
+        #[serde(default)]
+        name: String,
+    },
+    MemberBanned {
+        identity: String,
+        #[serde(default)]
+        name: String,
+    },
+    MemberUnbanned {
+        identity: String,
+        #[serde(default)]
+        name: String,
+    },
+    /// Someone else's message was deleted. `channel` is left out when it's
+    /// gone or you can't see it.
+    MessageDeleted {
+        identity: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        channel: Option<String>,
+    },
+    /// Someone was given or lost roles, by the roles' names then.
+    RolesGiven {
+        identity: String,
+        #[serde(default)]
+        name: String,
+        #[serde(default)]
+        added: Vec<String>,
+        #[serde(default)]
+        removed: Vec<String>,
+    },
+    /// `role` is the role's name, for these three.
+    RoleCreated { role: String },
+    RoleChanged { role: String },
+    RoleDeleted { role: String },
+    /// Anything a newer server writes down.
+    #[serde(other)]
+    Unknown,
+}
+
 /// Whether `name` can name a community's emoji: lowercase letters, digits
 /// and `_`, [`limits::EMOJI_NAME`] characters long.
 pub fn valid_emoji_name(name: &str) -> bool {
@@ -620,6 +769,9 @@ pub enum CommunityResponse {
     Role { role: CommunityRole },
     Reports { reports: Vec<Report> },
     Emoji { emoji: CommunityEmoji },
+    Bans { bans: Vec<Ban> },
+    /// `more` says there are older entries.
+    ModeratorLog { entries: Vec<LogEntry>, more: bool },
     /// You're in a voice channel: `you` is your own entry, `members` everyone
     /// in it (you included).
     Voice { channel: String, you: VoiceMember, members: Vec<VoiceMember> },
@@ -669,11 +821,16 @@ pub enum CommunityErrorCode {
 #[serde(rename_all = "camelCase")]
 pub struct ServerInfo {
     pub protocol: u32,
-    /// The server program's version.
+    /// The server program's version. From 0.42 only for people who may
+    /// [`Permission::SeeServerVersion`] in a community on this server;
+    /// empty for everyone else, and before signing in.
+    #[serde(default)]
     pub version: String,
     /// What it can do: `"communities"`, `"invites"`, `"live"`, `"voice"`,
     /// `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
-    /// `"reports"`, `"search"`, `"emoji"` and `"games"` so far.
+    /// `"reports"`, `"search"`, `"emoji"`, `"games"`, `"roleColors"`,
+    /// `"serverVersion"` (the permission), `"pictures"`, `"bans"`,
+    /// `"moderatorLog"` and `"deleteCommunity"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -688,6 +845,12 @@ pub struct CommunitySummary {
     #[serde(default)]
     pub description: String,
     pub members: u32,
+    /// Its picture and banner, as file ids for
+    /// [`CommunityRequest::Download`], if it has them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub picture: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub banner: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -1008,7 +1171,12 @@ pub enum EventKind {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         game: Option<GameActivity>,
     },
+    /// Its name, description, picture or banner changed.
     CommunityUpdated { summary: CommunitySummary },
+    /// The owner deleted the community: nothing of it is left. Live only;
+    /// an app that was away finds it gone from
+    /// [`CommunityRequest::MyCommunities`].
+    CommunityDeleted,
     ChannelCreated { channel: Channel },
     ChannelUpdated { channel: Channel },
     ChannelDeleted { channel: String },
@@ -1402,5 +1570,41 @@ mod tests {
         let event = EventKind::Playing { identity: "a".into(), game: Some(game) };
         let json = serde_json::to_string(&event).unwrap();
         assert_eq!(serde_json::from_str::<EventKind>(&json).unwrap(), event);
+    }
+
+    #[test]
+    fn pictures_bans_and_the_moderator_log() {
+        // From an older server: no picture or banner.
+        let old: CommunitySummary = serde_json::from_str(r#"{"id":"c","name":"Book club","members":3}"#).unwrap();
+        assert_eq!((old.picture, old.banner), (None, None));
+        let set = CommunityRequest::SetCommunityPicture { community: "c".into(), kind: PictureKind::Banner, mime: "image/png".into(), size: 9 };
+        let json = serde_json::to_value(&set).unwrap();
+        assert_eq!((json["type"].as_str(), json["kind"].as_str()), (Some("setCommunityPicture"), Some("banner")));
+        let log = CommunityRequest::ModeratorLog { community: "c".into(), before: None, limit: 50 };
+        assert!(serde_json::to_value(&log).unwrap().get("before").is_none());
+
+        // A ban from before servers kept who did it.
+        let ban: Ban = serde_json::from_str(r#"{"identity":"bob","at":5}"#).unwrap();
+        assert_eq!((ban.by, ban.name.as_str()), (None, ""));
+        let entry = LogEntry {
+            id: 4,
+            by: "alice".into(),
+            by_name: "Alice".into(),
+            at: 9,
+            action: ModeratorAction::RolesGiven { identity: "bob".into(), name: "Bob".into(), added: vec!["Moderators".into()], removed: vec![] },
+        };
+        let json = serde_json::to_value(&entry).unwrap();
+        assert_eq!((json["byName"].as_str(), json["action"]["type"].as_str()), (Some("Alice"), Some("rolesGiven")));
+        assert_eq!(serde_json::from_value::<LogEntry>(json).unwrap(), entry);
+        // One a newer server writes down still reads.
+        let newer: LogEntry = serde_json::from_str(r#"{"id":1,"by":"a","at":1,"action":{"type":"somethingNew","x":1}}"#).unwrap();
+        assert_eq!(newer.action, ModeratorAction::Unknown);
+    }
+
+    #[test]
+    fn a_deleted_community_is_an_event_of_its_own() {
+        let json = serde_json::to_value(EventKind::CommunityDeleted).unwrap();
+        assert_eq!(json, serde_json::json!({ "type": "communityDeleted" }));
+        assert_eq!(serde_json::from_value::<EventKind>(json).unwrap(), EventKind::CommunityDeleted);
     }
 }

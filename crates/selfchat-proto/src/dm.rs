@@ -476,7 +476,7 @@ pub enum Banner {
     Picture(String),
 }
 
-fn hex_color(c: &str) -> bool {
+pub(crate) fn hex_color(c: &str) -> bool {
     c.len() == 7 && c.starts_with('#') && c[1..].chars().all(|ch| ch.is_ascii_hexdigit())
 }
 
