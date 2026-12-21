@@ -391,6 +391,12 @@ pub enum AppMessage {
     /// allowed to remove people removes theirs from the group's encryption
     /// too. Older apps read it as [`Self::Unknown`].
     Left { at: i64 },
+    /// From 0.44: devices the sender removed from their account
+    /// ([`crate::device_removal`]), at most
+    /// [`crate::device_removal::MAX_DEVICE_REMOVALS`]. Apps check each one,
+    /// and that it names the sender, then refuse those devices' older
+    /// certificates everywhere. Older apps read it as [`Self::Unknown`].
+    DeviceRemovals { removals: Vec<crate::device_removal::DeviceRemoval> },
     /// A kind of message from a newer app. Ignored, so new kinds never
     /// break older apps.
     #[serde(other)]
@@ -428,6 +434,7 @@ pub const MAX_THUMB_BYTES: usize = 24 * 1024;
 
 /// A link preview, made by the sender so readers don't contact the site.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub struct Embed {
     pub url: String,
@@ -448,6 +455,62 @@ pub struct Embed {
     /// A video that can play in the chat, e.g. `youtube:dQw4w9WgXcQ`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub video: Option<String>,
+}
+
+impl Embed {
+    /// Longest address in [`Self::url`], in bytes.
+    pub const MAX_URL_BYTES: usize = 2048;
+    /// Longest [`Self::title`], in characters.
+    pub const MAX_TITLE_CHARS: usize = 200;
+    /// Longest [`Self::description`], in characters.
+    pub const MAX_DESCRIPTION_CHARS: usize = 400;
+    /// Longest [`Self::site`], in characters.
+    pub const MAX_SITE_CHARS: usize = 80;
+
+    /// The preview with its words trimmed and cut to length, and empty ones
+    /// left out.
+    pub fn cleaned(mut self) -> Self {
+        let cut = |s: Option<String>, max: usize| s.map(|t| t.trim().chars().take(max).collect::<String>()).filter(|t| !t.is_empty());
+        self.title = cut(self.title, Self::MAX_TITLE_CHARS);
+        self.description = cut(self.description, Self::MAX_DESCRIPTION_CHARS);
+        self.site = cut(self.site, Self::MAX_SITE_CHARS);
+        self
+    }
+
+    /// Whether this is a preview to keep and show: a web address, words and
+    /// a picture within their limits, and a video this version knows.
+    pub fn valid(&self) -> bool {
+        let short = |s: &Option<String>, max: usize| s.as_ref().is_none_or(|t| t.chars().count() <= max);
+        (self.url.starts_with("https://") || self.url.starts_with("http://"))
+            && self.url.len() <= Self::MAX_URL_BYTES
+            && short(&self.title, Self::MAX_TITLE_CHARS)
+            && short(&self.description, Self::MAX_DESCRIPTION_CHARS)
+            && short(&self.site, Self::MAX_SITE_CHARS)
+            && self.image.as_ref().is_none_or(|i| {
+                i.len() <= MAX_EMBED_IMAGE_BYTES
+                    && ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,"]
+                        .iter()
+                        .any(|p| i.strip_prefix(p).is_some_and(|data| B64.decode(data).is_ok_and(|b| !b.is_empty())))
+            })
+            && self.video.as_ref().is_none_or(|v| {
+                v.strip_prefix("youtube:")
+                    .is_some_and(|id| (6..=20).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_".contains(&b)))
+            })
+    }
+
+    /// Whether it puts a picture or a video in the chat, which someone who
+    /// may not send files in a channel can't do with a link either.
+    pub fn shows_media(&self) -> bool {
+        self.image.is_some() || self.is_image || self.video.is_some()
+    }
+
+    /// The preview as words alone.
+    pub fn without_media(mut self) -> Self {
+        self.image = None;
+        self.is_image = false;
+        self.video = None;
+        self
+    }
 }
 
 /// Largest preview picture in an [`Embed`].
@@ -626,6 +689,49 @@ mod tests {
         assert_eq!(json, r#"{"t":"text","id":"1","body":"hi","sentAt":5}"#);
         let r: Response = serde_json::from_str(r#"{"type":"ok"}"#).unwrap();
         assert_eq!(r, Response::Ok);
+    }
+
+    #[test]
+    fn previews_are_checked() {
+        let plain = Embed {
+            url: "https://example.com/a".into(),
+            title: Some("  A page  ".into()),
+            description: Some(" ".into()),
+            site: None,
+            image: None,
+            is_image: false,
+            video: None,
+        };
+        let e = plain.clone().cleaned();
+        assert_eq!((e.title.as_deref(), e.description.as_deref()), (Some("A page"), None));
+        assert!(e.valid() && !e.shows_media());
+        assert!(!Embed { url: "javascript:alert(1)".into(), ..e.clone() }.valid());
+        assert!(!Embed { title: Some("x".repeat(Embed::MAX_TITLE_CHARS + 1)), ..e.clone() }.valid());
+        assert!(Embed { title: Some("x".repeat(500)), ..e.clone() }.cleaned().valid());
+
+        let picture = |i: &str| Embed { image: Some(i.into()), is_image: true, ..e.clone() };
+        assert!(picture("data:image/png;base64,aGk=").valid());
+        assert!(!picture("data:image/svg+xml;base64,aGk=").valid());
+        assert!(!picture("data:image/png;base64,\"><script>").valid());
+        assert!(!picture("https://example.com/a.png").valid(), "readers never contact the site");
+        assert!(!picture(&format!("data:image/png;base64,{}", "a".repeat(MAX_EMBED_IMAGE_BYTES))).valid());
+        assert!(picture("data:image/png;base64,aGk=").shows_media());
+        assert_eq!(picture("data:image/png;base64,aGk=").without_media(), e);
+
+        let video = |v: &str| Embed { video: Some(v.into()), ..e.clone() };
+        assert!(video("youtube:dQw4w9WgXcQ").valid() && video("youtube:dQw4w9WgXcQ").shows_media());
+        assert!(!video("youtube:../../evil").valid() && !video("other:dQw4w9WgXcQ").valid());
+    }
+
+    #[test]
+    fn device_removals_are_tagged() {
+        let removal = crate::device_removal::DeviceRemoval::sign(&RecoveryWords::generate().identity(), &DeviceKey::generate().public().encode(), 5);
+        let m = AppMessage::DeviceRemovals { removals: vec![removal] };
+        let json = serde_json::to_string(&m).unwrap();
+        assert!(json.starts_with(r#"{"t":"deviceRemovals","removals":[{"identity":"#));
+        assert_eq!(serde_json::from_str::<AppMessage>(&json).unwrap(), m);
+        // How an app that doesn't know a kind reads it.
+        assert_eq!(serde_json::from_str::<AppMessage>(r#"{"t":"fromTheFuture","removals":[]}"#).unwrap(), AppMessage::Unknown);
     }
 
     #[test]

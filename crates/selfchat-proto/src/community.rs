@@ -95,6 +95,8 @@ use base64::{engine::general_purpose::URL_SAFE_NO_PAD as B64, Engine};
 use serde::{Deserialize, Serialize};
 
 use crate::community_screen::GameActivity;
+use crate::device_removal::DeviceRemoval;
+use crate::dm::Embed;
 
 use crate::identity::{DeviceCert, IdentityId};
 
@@ -115,6 +117,12 @@ pub mod limits {
     pub const MESSAGE: usize = 4000;
     /// Messages in one page of history.
     pub const PAGE: u32 = 100;
+    /// Bytes of messages, as JSON, in one [`super::CommunityResponse::Messages`],
+    /// so it always fits a frame ([`crate::dm::MAX_FRAME`]) whatever link
+    /// previews hold. History and search pages end early with `more` set;
+    /// pins, which have no pages, leave out the pictures of the previews
+    /// that don't fit.
+    pub const PAGE_BYTES: usize = 768 * 1024;
     /// Characters in a reaction: one emoji (possibly several code points),
     /// or a community's own emoji written `:name:`, whose name can be 32.
     pub const REACTION: usize = 34;
@@ -578,6 +586,26 @@ pub enum CommunityRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         game: Option<GameActivity>,
     },
+    /// From 0.44: a preview of the first link in one of your own messages,
+    /// made by your device so readers don't contact the site. Sent just
+    /// after the message; a later one replaces it. The server refuses one
+    /// that isn't [`Embed::valid`], one for someone else's message, and one
+    /// that [`Embed::shows_media`] from someone without
+    /// [`Permission::AttachFiles`] in that channel. Answered with
+    /// [`CommunityResponse::Ok`]; people who can see the channel get
+    /// [`EventKind::MessagePreview`]. Servers without the `"linkPreviews"`
+    /// feature answer [`CommunityErrorCode::Unsupported`].
+    SetEmbed { message: String, embed: Embed },
+    /// From 0.44: devices you removed from your account
+    /// ([`crate::device_removal`]), at most
+    /// [`crate::device_removal::MAX_DEVICE_REMOVALS`]. The server checks each
+    /// one and that it names you, keeps them, closes those devices'
+    /// connections and refuses their older certificates in
+    /// [`Self::Hello`] with [`CommunityErrorCode::BadCert`]. Sending the same
+    /// ones again changes nothing. Answered with [`CommunityResponse::Ok`].
+    /// Servers without the `"deviceRemovals"` feature answer
+    /// [`CommunityErrorCode::Unsupported`].
+    RemoveDevices { removals: Vec<DeviceRemoval> },
 }
 
 /// What [`CommunityRequest::Search`] looks for: words, filters, or both.
@@ -830,7 +858,8 @@ pub struct ServerInfo {
     /// `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
     /// `"reports"`, `"search"`, `"emoji"`, `"games"`, `"roleColors"`,
     /// `"serverVersion"` (the permission), `"pictures"`, `"bans"`,
-    /// `"moderatorLog"` and `"deleteCommunity"` so far.
+    /// `"moderatorLog"`, `"deleteCommunity"`, `"linkPreviews"` and
+    /// `"deviceRemovals"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -1083,6 +1112,10 @@ pub struct Message {
     /// Pinned, by whom and when (milliseconds since the epoch).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pinned: Option<Pinned>,
+    /// From 0.44: a preview of its first link ([`CommunityRequest::SetEmbed`]).
+    /// Check [`Embed::valid`] before showing it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub embed: Option<Embed>,
 }
 
 /// Who pinned a message, and when.
@@ -1161,6 +1194,8 @@ pub enum EventKind {
     MessageDeleted { channel: String, message: String },
     /// A message was pinned or unpinned: `message` as it is now.
     MessagePinned { message: Message },
+    /// From 0.44: a message got its link preview.
+    MessagePreview { channel: String, message: String, embed: Embed },
     Reaction { channel: String, message: String, emoji: String, by: String, on: bool },
     Typing { channel: String, by: String },
     Presence { identity: String, online: bool },
@@ -1405,6 +1440,48 @@ mod tests {
         let pinned = Message { pinned: Some(Pinned { by: "a".into(), at: 5 }), ..message };
         let event = EventKind::MessagePinned { message: pinned };
         assert_eq!(serde_json::to_value(&event).unwrap()["message"]["pinned"]["at"], 5);
+    }
+
+    #[test]
+    fn link_previews_and_device_removals() {
+        use crate::identity::{DeviceKey, RecoveryWords};
+        let embed = Embed { url: "https://example.com".into(), title: Some("A page".into()), description: None, site: None, image: None, is_image: false, video: None };
+        let set = CommunityRequest::SetEmbed { message: "m".into(), embed: embed.clone() };
+        let json = serde_json::to_value(&set).unwrap();
+        assert_eq!((json["type"].as_str(), json["embed"]["title"].as_str()), (Some("setEmbed"), Some("A page")));
+        assert_eq!(serde_json::from_value::<CommunityRequest>(json).unwrap(), set);
+        // A message without one reads and writes as it did before.
+        let old = r#"{"id":"m","channel":"c","author":"a","text":"Hi","nonce":"n","sentAt":1}"#;
+        let message: Message = serde_json::from_str(old).unwrap();
+        assert!(message.embed.is_none() && !serde_json::to_string(&message).unwrap().contains("embed"));
+        let with = Message { embed: Some(embed), ..message };
+        assert_eq!(serde_json::from_str::<Message>(&serde_json::to_string(&with).unwrap()).unwrap(), with);
+
+        let removal = DeviceRemoval::sign(&RecoveryWords::generate().identity(), &DeviceKey::generate().public().encode(), 5);
+        let req = CommunityRequest::RemoveDevices { removals: vec![removal] };
+        let json = serde_json::to_value(&req).unwrap();
+        assert_eq!(json["type"], "removeDevices");
+        assert_eq!(serde_json::from_value::<CommunityRequest>(json).unwrap(), req);
+    }
+
+    /// The fullest message there can be still fits a page.
+    #[test]
+    fn one_message_always_fits_a_page() {
+        let embed = Embed {
+            url: format!("https://{}", "a".repeat(2000)),
+            title: Some("€".repeat(Embed::MAX_TITLE_CHARS)),
+            description: Some("€".repeat(Embed::MAX_DESCRIPTION_CHARS)),
+            site: Some("€".repeat(Embed::MAX_SITE_CHARS)),
+            image: Some("a".repeat(crate::dm::MAX_EMBED_IMAGE_BYTES)),
+            is_image: true,
+            video: None,
+        };
+        // Control characters take the most room in JSON: six bytes each.
+        let body = "\u{1}".repeat(limits::MESSAGE);
+        let old = r#"{"id":"m","channel":"c","author":"a","text":"","nonce":"n","sentAt":1}"#;
+        let message = Message { text: body, embed: Some(embed), ..serde_json::from_str(old).unwrap() };
+        assert!(serde_json::to_vec(&message).unwrap().len() < limits::PAGE_BYTES / 2);
+        const { assert!(limits::PAGE_BYTES < crate::dm::MAX_FRAME) };
     }
 
     #[test]
