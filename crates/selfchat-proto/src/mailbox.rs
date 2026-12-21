@@ -161,6 +161,16 @@ pub enum OwnerCommand {
     /// only; each phone sets it on every mailbox it uses. A mailbox that
     /// takes it says `wake` in its features. See [`crate::push`].
     SetWake { device: String, wake: Option<crate::push::WakeTarget> },
+    /// From 0.45: keep this locked copy of the recovery words, for one of
+    /// the owner's passkeys ([`crate::passkey`]). The same id again replaces
+    /// it. At most [`crate::passkey::MAX_LOCKED_WORDS`] per owner. Kept by
+    /// this mailbox only; the app puts it on each mailbox the passkey names.
+    /// All of them go when the owner replaces their recovery words. A
+    /// mailbox that takes it says `lockedWords` in its features.
+    KeepLockedWords { words: crate::passkey::LockedWords },
+    /// From 0.45: delete the locked copy under this id. Harmless if there's
+    /// none.
+    DropLockedWords { id: String },
 }
 
 /// Longest [`OwnerCommand::SetName`], in characters.
@@ -329,6 +339,19 @@ mod tests {
         assert_eq!(serde_json::from_str::<MailboxLimits>("{}").unwrap(), limits);
         assert_eq!(Keep::Days(1).as_ms(), Some(86_400_000));
         assert_eq!(Keep::Forever.as_ms(), None);
+    }
+
+    #[test]
+    fn locked_words_are_tagged() {
+        let words = crate::passkey::LockedWords { id: "i".into(), data: "d".into() };
+        assert_eq!(
+            serde_json::to_string(&OwnerCommand::KeepLockedWords { words }).unwrap(),
+            r#"{"type":"keepLockedWords","words":{"id":"i","data":"d"}}"#
+        );
+        assert_eq!(
+            serde_json::to_string(&OwnerCommand::DropLockedWords { id: "i".into() }).unwrap(),
+            r#"{"type":"dropLockedWords","id":"i"}"#
+        );
     }
 
     #[test]

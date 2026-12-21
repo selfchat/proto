@@ -9,6 +9,7 @@
 //! - identity records published to the Mainline DHT ([`record`])
 //! - removing a device so it's refused everywhere ([`device_removal`])
 //! - friend recovery ([`recovery`]) and replacing recovery words ([`key_change`])
+//! - getting back in with a passkey ([`passkey`])
 //! - friends of friends: vouches a friend request can carry ([`vouch`])
 //! - envelopes that carry MLS ciphertext to a mailbox ([`envelope`]), by
 //!   opaque inbox ([`inbox`]) and padded to fixed sizes ([`padding`])
@@ -44,6 +45,7 @@ pub mod mailbox;
 pub mod node;
 pub mod padding;
 pub mod pairing;
+pub mod passkey;
 pub mod push;
 pub mod record;
 pub mod recovery;

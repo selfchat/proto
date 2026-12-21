@@ -949,6 +949,20 @@ id: number; community: string;
 at: number; event: EventKind }
 
 /**
+ * The recovery words, locked with a passkey's secret, as a mailbox server
+ * keeps them.
+ */
+export type LockedWords = { 
+/**
+ * [`PasskeySecret::id`].
+ */
+id: string; 
+/**
+ * Nonce and ciphertext, base64url.
+ */
+data: string }
+
+/**
  * One thing a moderator did.
  */
 export type LogEntry = { 
@@ -1210,7 +1224,21 @@ export type OwnerCommand =
  * only; each phone sets it on every mailbox it uses. A mailbox that
  * takes it says `wake` in its features. See [`crate::push`].
  */
-{ type: "setWake"; device: string; wake: WakeTarget | null }
+{ type: "setWake"; device: string; wake: WakeTarget | null } | 
+/**
+ * From 0.45: keep this locked copy of the recovery words, for one of
+ * the owner's passkeys ([`crate::passkey`]). The same id again replaces
+ * it. At most [`crate::passkey::MAX_LOCKED_WORDS`] per owner. Kept by
+ * this mailbox only; the app puts it on each mailbox the passkey names.
+ * All of them go when the owner replaces their recovery words. A
+ * mailbox that takes it says `lockedWords` in its features.
+ */
+{ type: "keepLockedWords"; words: LockedWords } | 
+/**
+ * From 0.45: delete the locked copy under this id. Harmless if there's
+ * none.
+ */
+{ type: "dropLockedWords"; id: string }
 
 /**
  * The link `selfchat-community owner-link` shows: whoever opens it first
