@@ -47,7 +47,9 @@
 //! [`crate::mailbox::OwnerCommand::SetWake`], [`crate::push`]); from 0.30
 //! `"listen"` ([`MailboxRequest::Listen`]: a phone holds one quiet
 //! connection to its mailbox server and is told over it when to collect)
-//! and `"ring"` (a deposit with `ring` wakes phones for a call).
+//! and `"ring"` (a deposit with `ring` wakes phones for a call); from 0.45
+//! `"lockedWords"` (it keeps recovery words locked with a passkey:
+//! [`crate::passkey`], [`MailboxRequest::GetLockedWords`]).
 
 use serde::{Deserialize, Serialize};
 
@@ -171,6 +173,13 @@ pub enum MailboxRequest {
     /// message, sender or chat. A phone's background connection holds only
     /// this, instead of the whole network. Only the owner's devices may ask.
     Listen { cert: DeviceCert },
+
+    // From 0.45 ---------------------------------------------------------------
+    /// The locked copy of someone's recovery words under this id
+    /// ([`crate::passkey::PasskeySecret::id`]). A new device asks before it
+    /// has an account, so there's no certificate: only the passkey gives the
+    /// id. Answered with [`MailboxResponse::LockedWords`].
+    GetLockedWords { id: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -212,6 +221,9 @@ pub enum MailboxResponse {
     Gifs { gifs: Vec<Gif>, next: Option<u32> },
     /// On a [`MailboxRequest::Listen`] stream: wake up and collect (or ring).
     Wake { kind: crate::push::WakeKind },
+    /// `None` when this mailbox has no copy under that id: the passkey was
+    /// forgotten, or the words were replaced.
+    LockedWords { words: Option<crate::passkey::LockedWords> },
 }
 
 /// The old name of [`MailboxRequest`], kept so other code still compiles.
@@ -283,6 +295,14 @@ mod tests {
         assert_eq!(ring["ring"], true);
         let old: MailboxRequest = serde_json::from_value(serde_json::json!({ "type": "deposit", "envelope": env })).unwrap();
         assert!(matches!(old, MailboxRequest::Deposit { ring: false, .. }));
+    }
+
+    #[test]
+    fn locked_words_are_tagged() {
+        let ask = MailboxRequest::GetLockedWords { id: "i".into() };
+        assert_eq!(serde_json::to_string(&ask).unwrap(), r#"{"type":"getLockedWords","id":"i"}"#);
+        let none = MailboxResponse::LockedWords { words: None };
+        assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"type":"lockedWords","words":null}"#);
     }
 
     #[test]
