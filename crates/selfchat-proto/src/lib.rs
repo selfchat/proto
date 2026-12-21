@@ -7,6 +7,7 @@
 //! - voice calls between two devices ([`call`])
 //! - linking a new device to an account with a short code ([`link`])
 //! - identity records published to the Mainline DHT ([`record`])
+//! - removing a device so it's refused everywhere ([`device_removal`])
 //! - friend recovery ([`recovery`]) and replacing recovery words ([`key_change`])
 //! - friends of friends: vouches a friend request can carry ([`vouch`])
 //! - envelopes that carry MLS ciphertext to a mailbox ([`envelope`]), by
@@ -27,6 +28,7 @@ pub mod code;
 pub mod community;
 pub mod community_roles;
 pub mod community_screen;
+pub mod device_removal;
 pub mod dm;
 pub mod envelope;
 pub mod error;

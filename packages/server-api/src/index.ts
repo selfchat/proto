@@ -482,7 +482,31 @@ export type CommunityRequest =
  * [`EventKind::Playing`]. Servers without the `"games"` feature answer
  * [`CommunityErrorCode::Unsupported`].
  */
-{ type: "setGame"; community: string; game?: GameActivity | null }
+{ type: "setGame"; community: string; game?: GameActivity | null } | 
+/**
+ * From 0.44: a preview of the first link in one of your own messages,
+ * made by your device so readers don't contact the site. Sent just
+ * after the message; a later one replaces it. The server refuses one
+ * that isn't [`Embed::valid`], one for someone else's message, and one
+ * that [`Embed::shows_media`] from someone without
+ * [`Permission::AttachFiles`] in that channel. Answered with
+ * [`CommunityResponse::Ok`]; people who can see the channel get
+ * [`EventKind::MessagePreview`]. Servers without the `"linkPreviews"`
+ * feature answer [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "setEmbed"; message: string; embed: Embed } | 
+/**
+ * From 0.44: devices you removed from your account
+ * ([`crate::device_removal`]), at most
+ * [`crate::device_removal::MAX_DEVICE_REMOVALS`]. The server checks each
+ * one and that it names you, keeps them, closes those devices'
+ * connections and refuses their older certificates in
+ * [`Self::Hello`] with [`CommunityErrorCode::BadCert`]. Sending the same
+ * ones again changes nothing. Answered with [`CommunityResponse::Ok`].
+ * Servers without the `"deviceRemovals"` feature answer
+ * [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "removeDevices"; removals: DeviceRemoval[] }
 
 export type CommunityResponse = { type: "info"; server: ServerInfo } | 
 /**
@@ -588,6 +612,24 @@ export type DepositResponse = { id: string }
 export type DeviceCert = { identity: string; device: string; created_at: number; signature: string }
 
 /**
+ * "`device` isn't mine any more", signed by `identity`.
+ * 
+ * The signature covers, as UTF-8 lines:
+ * 
+ * ```text
+ * selfchat/device-removal/v1
+ * <identity, base64url>
+ * <device, base64url>
+ * <at: milliseconds since the epoch>
+ * ```
+ */
+export type DeviceRemoval = { identity: string; device: string; at: number; 
+/**
+ * By the identity key, base64url.
+ */
+signature: string }
+
+/**
  * One of the owner's devices, as the mailbox sees it.
  */
 export type DeviceStatus = { device: string; identity: string; 
@@ -603,6 +645,28 @@ lastSeen: number;
  * Mail waiting for it.
  */
 waiting: number }
+
+/**
+ * A link preview, made by the sender so readers don't contact the site.
+ */
+export type Embed = { url: string; title?: string | null; description?: string | null; 
+/**
+ * The site's name.
+ */
+site?: string | null; 
+/**
+ * A small picture, as a `data:image/...;base64,` URL of at most
+ * [`MAX_EMBED_IMAGE_BYTES`].
+ */
+image?: string | null; 
+/**
+ * The link is a picture: show `image` large.
+ */
+isImage: boolean; 
+/**
+ * A video that can play in the chat, e.g. `youtube:dQw4w9WgXcQ`.
+ */
+video?: string | null }
 
 export type Envelope = { 
 /**
@@ -696,7 +760,11 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
 /**
  * A message was pinned or unpinned: `message` as it is now.
  */
-{ type: "messagePinned"; message: Message } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | 
+{ type: "messagePinned"; message: Message } | 
+/**
+ * From 0.44: a message got its link preview.
+ */
+{ type: "messagePreview"; channel: string; message: string; embed: Embed } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | 
 /**
  * A member started or changed game, or stopped playing (`game` left
  * out). Live only.
@@ -1008,7 +1076,12 @@ mentions: string[];
 /**
  * Pinned, by whom and when (milliseconds since the epoch).
  */
-pinned?: Pinned | null }
+pinned?: Pinned | null; 
+/**
+ * From 0.44: a preview of its first link ([`CommunityRequest::SetEmbed`]).
+ * Check [`Embed::valid`] before showing it.
+ */
+embed?: Embed | null }
 
 export type Mode = 
 /**
@@ -1398,7 +1471,8 @@ version?: string;
  * `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
  * `"reports"`, `"search"`, `"emoji"`, `"games"`, `"roleColors"`,
  * `"serverVersion"` (the permission), `"pictures"`, `"bans"`,
- * `"moderatorLog"` and `"deleteCommunity"` so far.
+ * `"moderatorLog"`, `"deleteCommunity"`, `"linkPreviews"` and
+ * `"deviceRemovals"` so far.
  */
 features?: string[] }
 
