@@ -218,6 +218,7 @@ pub struct MemberInfo {
 
 /// What friends see next to your name.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
 #[serde(rename_all = "camelCase")]
 pub enum PresenceState {
     Online,
@@ -240,6 +241,50 @@ pub struct Presence {
     /// [`GameActivity::valid`] before showing one, and drop it if it isn't.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub game: Option<GameActivity>,
+    /// From 0.46: this device is a phone or tablet.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone: bool,
+}
+
+/// From 0.46: the status one device sends, or how a person shows with all
+/// of their devices taken together ([`ShownStatus::of`]).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[cfg_attr(feature = "specta", derive(specta::Type))]
+#[serde(rename_all = "camelCase")]
+pub struct ShownStatus {
+    pub state: PresenceState,
+    /// A phone or tablet. For a person: that's the only kind of device
+    /// giving them this status.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub phone: bool,
+}
+
+impl ShownStatus {
+    pub const ONLINE: Self = Self { state: PresenceState::Online, phone: false };
+    pub const OFFLINE: Self = Self { state: PresenceState::Offline, phone: false };
+
+    /// How someone shows, from what each of their devices says. Everyone
+    /// (friends' apps and community servers) uses this one rule:
+    ///
+    /// - Do not disturb on any device counts: you chose it.
+    /// - Otherwise Online on any device beats Away on another, so a
+    ///   computer left on doesn't make you Away while you use your phone.
+    /// - The phone shows only when no computer gives you the same status.
+    pub fn of(devices: impl IntoIterator<Item = Self>) -> Self {
+        let rank = |s: PresenceState| match s {
+            PresenceState::Offline => 0,
+            PresenceState::Away => 1,
+            PresenceState::Online => 2,
+            PresenceState::Busy => 3,
+        };
+        let shown = devices.into_iter().reduce(|a, b| match rank(a.state).cmp(&rank(b.state)) {
+            std::cmp::Ordering::Greater => a,
+            std::cmp::Ordering::Less => b,
+            std::cmp::Ordering::Equal => Self { state: a.state, phone: a.phone && b.phone },
+        });
+        // Offline says nothing about where someone was.
+        shown.filter(|s| s.state != PresenceState::Offline).unwrap_or(Self::OFFLINE)
+    }
 }
 
 /// The plaintext of an MLS application message.
@@ -639,6 +684,25 @@ pub fn decode_frame_body<T: for<'de> Deserialize<'de>>(body: &[u8]) -> Result<T>
 mod tests {
 
     #[test]
+    fn your_devices_make_one_status() {
+        use PresenceState::*;
+        let of = |d: &[(PresenceState, bool)]| {
+            let s = ShownStatus::of(d.iter().map(|&(state, phone)| ShownStatus { state, phone }));
+            (s.state, s.phone)
+        };
+        assert_eq!(of(&[]), (Offline, false));
+        // The computer went idle; the phone is in use, and the other way round.
+        assert_eq!(of(&[(Away, false), (Online, true)]), (Online, true));
+        assert_eq!(of(&[(Online, false), (Away, true)]), (Online, false));
+        assert_eq!(of(&[(Online, true), (Online, false)]), (Online, false));
+        // Do not disturb anywhere counts.
+        assert_eq!(of(&[(Online, false), (Busy, true)]), (Busy, true));
+        assert_eq!(of(&[(Offline, false), (Away, true)]), (Away, true));
+        // Offline never says it was a phone.
+        assert_eq!(of(&[(Offline, true)]), (Offline, false));
+    }
+
+    #[test]
     fn a_name_colour_can_be_a_gradient() {
         assert!(name_color("") && name_color("#c8f542"));
         assert!(name_color("gradient:#ff6b6b,#7cb8ff,90"));
@@ -665,7 +729,7 @@ mod tests {
     #[test]
     fn presence_round_trips() {
         let cert = RecoveryWords::generate().identity().certify(&DeviceKey::generate(), 1);
-        let req = Request::Presence { from: cert, presence: Presence { state: PresenceState::Busy, ttl: 360, game: None } };
+        let req = Request::Presence { from: cert, presence: Presence { state: PresenceState::Busy, ttl: 360, game: None, phone: false } };
         let json = serde_json::to_string(&req).unwrap();
         assert!(json.contains(r#""type":"presence""#) && json.contains(r#""state":"busy""#));
         assert!(!json.contains("game"), "left out when there's none, as older apps send it");
@@ -675,7 +739,7 @@ mod tests {
     #[test]
     fn presence_carries_a_game() {
         let game = GameActivity { title: "Chess".into(), details: String::new(), join: String::new(), started: 1_700_000_000 };
-        let p = Presence { state: PresenceState::Online, ttl: 360, game: Some(game) };
+        let p = Presence { state: PresenceState::Online, ttl: 360, game: Some(game), phone: false };
         let json = serde_json::to_string(&p).unwrap();
         assert_eq!(serde_json::from_str::<Presence>(&json).unwrap(), p);
         // An older app's status has none.
