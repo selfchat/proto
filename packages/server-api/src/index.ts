@@ -150,7 +150,18 @@ export type CommunityRequest =
  * Sign in: the device certificate of the device that connected.
  * Answered with [`CommunityResponse::Welcome`].
  */
-{ type: "hello"; cert: DeviceCert } | 
+{ type: "hello"; cert: DeviceCert; status?: ShownStatus | null } | 
+/**
+ * From 0.46: your status on this device, for every community on this
+ * server: Offline when you're Invisible. It lasts until this
+ * connection closes, and a newer one replaces it. The server puts your
+ * devices together with [`ShownStatus::of`]; ones that never say count
+ * as online, and only when no other device says. Answered with
+ * [`CommunityResponse::Ok`]; members see [`EventKind::Presence`].
+ * Servers without the `"statuses"` feature answer
+ * [`CommunityErrorCode::Unsupported`].
+ */
+{ type: "setStatus"; status: ShownStatus } | 
 /**
  * The name and name colour you show with in every community on this
  * server: the same ones friends see. Your signed-in connection is what
@@ -764,7 +775,12 @@ export type EventKind = { type: "messageNew"; message: Message } | { type: "mess
 /**
  * From 0.44: a message got its link preview.
  */
-{ type: "messagePreview"; channel: string; message: string; embed: Embed } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | { type: "presence"; identity: string; online: boolean } | 
+{ type: "messagePreview"; channel: string; message: string; embed: Embed } | { type: "reaction"; channel: string; message: string; emoji: string; by: string; on: boolean } | { type: "typing"; channel: string; by: string } | 
+/**
+ * Someone's status changed. `status` is from 0.46, left out as in
+ * [`Member::status`].
+ */
+{ type: "presence"; identity: string; online: boolean; status?: ShownStatus | null } | 
 /**
  * A member started or changed game, or stopped playing (`game` left
  * out). Live only.
@@ -1053,9 +1069,14 @@ identity: string; role: Role;
  */
 joinedAt: number; 
 /**
- * Connected to the server right now.
+ * Connected to the server right now, and not Invisible.
  */
 online?: boolean; 
+/**
+ * From 0.46: how they show. Left out by servers without the
+ * `"statuses"` feature: go by `online`.
+ */
+status?: ShownStatus | null; 
 /**
  * The name they set with [`CommunityRequest::SetProfile`]; empty until
  * they do (an older app, or one that hasn't connected since).
@@ -1373,6 +1394,19 @@ export type Playing = {
 identity: string; game: GameActivity }
 
 /**
+ * What friends see next to your name.
+ */
+export type PresenceState = "online" | "away" | 
+/**
+ * Do not disturb.
+ */
+"busy" | 
+/**
+ * Sent when you go invisible or close the app.
+ */
+"offline"
+
+/**
  * Which push service a device token belongs to.
  */
 export type PushPlatform = 
@@ -1499,8 +1533,8 @@ version?: string;
  * `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
  * `"reports"`, `"search"`, `"emoji"`, `"games"`, `"roleColors"`,
  * `"serverVersion"` (the permission), `"pictures"`, `"bans"`,
- * `"moderatorLog"`, `"deleteCommunity"`, `"linkPreviews"` and
- * `"deviceRemovals"` so far.
+ * `"moderatorLog"`, `"deleteCommunity"`, `"linkPreviews"`,
+ * `"deviceRemovals"` and `"statuses"` so far.
  */
 features?: string[] }
 
@@ -1553,6 +1587,17 @@ code: string;
  * When the token stops working, in milliseconds since the epoch.
  */
 expires: number }
+
+/**
+ * From 0.46: the status one device sends, or how a person shows with all
+ * of their devices taken together ([`ShownStatus::of`]).
+ */
+export type ShownStatus = { state: PresenceState; 
+/**
+ * A phone or tablet. For a person: that's the only kind of device
+ * giving them this status.
+ */
+phone: boolean }
 
 /**
  * An [`OwnerCommand`] signed by one of the owner's devices.

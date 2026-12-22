@@ -96,7 +96,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::community_screen::GameActivity;
 use crate::device_removal::DeviceRemoval;
-use crate::dm::Embed;
+use crate::dm::{Embed, ShownStatus};
 
 use crate::identity::{DeviceCert, IdentityId};
 
@@ -240,7 +240,22 @@ pub enum CommunityRequest {
     Info,
     /// Sign in: the device certificate of the device that connected.
     /// Answered with [`CommunityResponse::Welcome`].
-    Hello { cert: DeviceCert },
+    Hello {
+        cert: DeviceCert,
+        /// From 0.46: this device's status, so someone Invisible isn't
+        /// shown as online while they sign in. See [`Self::SetStatus`].
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ShownStatus>,
+    },
+    /// From 0.46: your status on this device, for every community on this
+    /// server: Offline when you're Invisible. It lasts until this
+    /// connection closes, and a newer one replaces it. The server puts your
+    /// devices together with [`ShownStatus::of`]; ones that never say count
+    /// as online, and only when no other device says. Answered with
+    /// [`CommunityResponse::Ok`]; members see [`EventKind::Presence`].
+    /// Servers without the `"statuses"` feature answer
+    /// [`CommunityErrorCode::Unsupported`].
+    SetStatus { status: ShownStatus },
     /// The name and name colour you show with in every community on this
     /// server: the same ones friends see. Your signed-in connection is what
     /// proves it's you, so nobody can set someone else's. Apps send it
@@ -858,8 +873,8 @@ pub struct ServerInfo {
     /// `"files"`, `"pins"`, `"mentions"`, `"profiles"`, `"roles"`,
     /// `"reports"`, `"search"`, `"emoji"`, `"games"`, `"roleColors"`,
     /// `"serverVersion"` (the permission), `"pictures"`, `"bans"`,
-    /// `"moderatorLog"`, `"deleteCommunity"`, `"linkPreviews"` and
-    /// `"deviceRemovals"` so far.
+    /// `"moderatorLog"`, `"deleteCommunity"`, `"linkPreviews"`,
+    /// `"deviceRemovals"` and `"statuses"` so far.
     #[serde(default)]
     pub features: Vec<String>,
 }
@@ -1070,9 +1085,13 @@ pub struct Member {
     pub role: Role,
     /// Seconds since the epoch.
     pub joined_at: i64,
-    /// Connected to the server right now.
+    /// Connected to the server right now, and not Invisible.
     #[serde(default)]
     pub online: bool,
+    /// From 0.46: how they show. Left out by servers without the
+    /// `"statuses"` feature: go by `online`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub status: Option<ShownStatus>,
     /// The name they set with [`CommunityRequest::SetProfile`]; empty until
     /// they do (an older app, or one that hasn't connected since).
     #[serde(default)]
@@ -1198,7 +1217,14 @@ pub enum EventKind {
     MessagePreview { channel: String, message: String, embed: Embed },
     Reaction { channel: String, message: String, emoji: String, by: String, on: bool },
     Typing { channel: String, by: String },
-    Presence { identity: String, online: bool },
+    /// Someone's status changed. `status` is from 0.46, left out as in
+    /// [`Member::status`].
+    Presence {
+        identity: String,
+        online: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        status: Option<ShownStatus>,
+    },
     /// A member started or changed game, or stopped playing (`game` left
     /// out). Live only.
     Playing {
@@ -1380,6 +1406,17 @@ mod tests {
 
     fn server() -> String {
         IdentityId([7; 32]).encode()
+    }
+
+    #[test]
+    fn a_status_is_left_out_by_older_versions() {
+        let joined: Member = serde_json::from_str(r#"{"identity":"a","role":"member","joinedAt":1,"online":true}"#).unwrap();
+        assert_eq!((joined.online, joined.status), (true, None));
+        let old: EventKind = serde_json::from_str(r#"{"type":"presence","identity":"a","online":false}"#).unwrap();
+        assert_eq!(old, EventKind::Presence { identity: "a".into(), online: false, status: None });
+        let set: CommunityRequest = serde_json::from_str(r#"{"type":"setStatus","status":{"state":"away","phone":true}}"#).unwrap();
+        let away = ShownStatus { state: crate::dm::PresenceState::Away, phone: true };
+        assert_eq!(set, CommunityRequest::SetStatus { status: away });
     }
 
     #[test]
